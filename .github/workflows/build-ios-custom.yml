@@ -1,0 +1,96 @@
+name: Build Custom iOS OSC
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id_suffix:
+        description: 'Custom bundle ID suffix (keeps official OpenClaw app separate)'
+        required: false
+        default: 'osc'
+  push:
+    branches:
+      - 'custom-ios-osc'
+    paths:
+      - 'apps/ios/**'
+      - '.github/workflows/build-ios-custom.yml'
+
+jobs:
+  build-ipa:
+    name: Build Unsigned iOS IPA
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Using Xcode: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Prepare iOS project (skip strict lint scripts for CI)
+        working-directory: apps/ios
+        run: |
+          # Strip preBuildScripts (SwiftFormat/SwiftLint) from OpenClaw target so CI does not fail on formatting checks
+          python3 -c '
+          with open("project.yml", "r", encoding="utf-8") as f:
+              lines = f.readlines()
+          out = []
+          skip = False
+          for line in lines:
+              if line.startswith("    preBuildScripts:"):
+                  skip = True
+                  continue
+              if skip and line.startswith("    ") and not line.startswith("      "):
+                  skip = False
+              if not skip:
+                  out.append(line)
+          with open("project.yml", "w", encoding="utf-8") as f:
+              f.writelines(out)
+          '
+          # Generate minimal dummy test TLS p12 if preGenCommand expects it or run xcodegen
+          mkdir -p build/TestTLS
+          if [ ! -f build/TestTLS/GatewayIngressIdentity.p12 ]; then
+            touch build/TestTLS/GatewayIngressIdentity.p12
+          fi
+          xcodegen generate --use-cache || xcodegen generate
+
+      - name: Build unsigned Release .app
+        working-directory: apps/ios
+        run: |
+          SUFFIX="${{ github.event.inputs.bundle_id_suffix || 'osc' }}"
+          CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SUFFIX}"
+          echo "Building with bundle ID: $CUSTOM_BUNDLE_ID"
+
+          XCODEPROJ=$(find . -maxdepth 1 -name "*.xcodeproj" | head -n 1)
+          xcodebuild             -project "$XCODEPROJ"             -scheme "OpenClaw"             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             OPENCLAW_MARKETING_VERSION="1.0.0"             OPENCLAW_BUILD_VERSION="1"             OPENCLAW_IOS_VERSION="1.0.0"             OPENCLAW_GIT_COMMIT="${GITHUB_SHA::7}"             OPENCLAW_BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"             OPENCLAW_APP_GROUP_ID="group.${CUSTOM_BUNDLE_ID}"             OPENCLAW_CODE_SIGN_IDENTITY=""             OPENCLAW_CODE_SIGN_STYLE="Manual"             OPENCLAW_DEVELOPMENT_TEAM=""             OPENCLAW_APP_PROFILE=""             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             build
+
+      - name: Package into unsigned .ipa
+        working-directory: apps/ios
+        run: |
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: Could not find compiled .app bundle"
+            exit 1
+          fi
+          echo "Packaging $APP_PATH into IPA..."
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          cd build/ipa
+          zip -qry ../../OpenClaw-Custom-OSC.ipa Payload
+
+      - name: Upload .ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenClaw-Custom-OSC-ipa
+          path: apps/ios/OpenClaw-Custom-OSC.ipa
+          retention-days: 14
