@@ -204,6 +204,9 @@ extension GatewayConnectionController {
 
     private static func commands(for caps: [String]) -> [String] {
         [
+            "osc.send",
+            "osc.sendBatch",
+            "osc.discover",
             OpenClawScreenCommand.record.rawValue,
             OpenClawSystemCommand.notify.rawValue,
             OpenClawChatCommand.push.rawValue,
