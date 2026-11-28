@@ -179,7 +179,23 @@ jobs:
           if [ -z "$SAFE_SUFFIX" ]; then SAFE_SUFFIX="osc"; fi
           CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
 
-          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             SWIFT_STRICT_CONCURRENCY=minimal             ENABLE_PREVIEWS=NO             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}"             build > build/xcodebuild.log 2>&1 || true
+          xcodebuild \
+            -project OpenClaw.xcodeproj \
+            -scheme OpenClaw \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build/DerivedData \
+            SWIFT_OPTIMIZATION_LEVEL=-Onone \
+            SWIFT_STRICT_CONCURRENCY=minimal \
+            ENABLE_PREVIEWS=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID" \
+            INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}" \
+            build > build/xcodebuild.log 2>&1 || true
 
           if grep -q "\*\* BUILD FAILED \*\*" build/xcodebuild.log; then
             echo "================ FAILED SWIFT FRAMES ================"
