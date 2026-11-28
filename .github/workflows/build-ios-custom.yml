@@ -61,10 +61,13 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Prepare project.yml for standalone iOS build
+      - name: Prepare project.yml and SwiftUI SDK compatibility
         working-directory: apps/ios
         run: |
           set -euo pipefail
+          if [ -f "Sources/Design/OpenClawProComponents.swift" ]; then
+            sed -i '' 's/\.axisBehavior(\.verticalPreferred)//g' Sources/Design/OpenClawProComponents.swift
+          fi
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -145,7 +148,7 @@ jobs:
             find Sources -name "*.swift" | sed 's|^|$(SRCROOT)/|' > SwiftSources.input.xcfilelist
           fi
 
-      - name: Build unsigned Release .app (with clean error summary)
+      - name: Build unsigned Release .app
         working-directory: apps/ios
         env:
           BUNDLE_ID_SUFFIX: ${{ inputs.bundle_id_suffix || 'osc' }}
@@ -156,7 +159,20 @@ jobs:
           if [ -z "$SAFE_SUFFIX" ]; then SAFE_SUFFIX="osc"; fi
           CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
 
-          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}"             build 2>&1 | tee build/xcodebuild.log | grep -E "(\.swift:[0-9]+:[0-9]+: (error|warning):|fatal error:|error:|BUILD SUCCEEDED|BUILD FAILED|\*\* BUILD)" || true
+          xcodebuild \
+            -project OpenClaw.xcodeproj \
+            -scheme OpenClaw \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID" \
+            INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}" \
+            build 2>&1 | tee build/xcodebuild.log | grep -E "(\.swift:[0-9]+:[0-9]+: (error|warning):|fatal error:|error:|BUILD SUCCEEDED|BUILD FAILED|\*\* BUILD)" || true
 
           if grep -q "\*\* BUILD FAILED \*\*" build/xcodebuild.log; then
             echo "================ SWIFT COMPILER ERRORS ================"
