@@ -49,10 +49,10 @@ jobs:
             brew install xcodegen
           fi
 
-      - name: Select Xcode 26.5 or 26.4
+      - name: Select Xcode 26.4+ (Swift 6.3)
         run: |
           set -euo pipefail
-          for app in /Applications/Xcode_26.5.app /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app /Applications/Xcode_26.6.app; do
+          for app in /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app /Applications/Xcode_26.5.app /Applications/Xcode_26.6.app; do
             if [ -d "$app" ]; then
               sudo xcode-select -s "$app/Contents/Developer"
               break
@@ -61,43 +61,83 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Prepare project.yml and SwiftUI compatibility
+      - name: Apply SwiftUI SDK compatibility fixes
         working-directory: apps/ios
         run: |
           set -euo pipefail
           rm -f Sources/Design/Xcode266ToolbarCompat.swift
-          node -e '
-          const fs = require("fs");
-          for (const file of ["Sources/Design/ChatProTab.swift", "Sources/Design/OpenClawProComponents.swift"]) {
-            if (!fs.existsSync(file)) continue;
-            let src = fs.readFileSync(file, "utf8");
-            src = src.replace(/@Environment\(\\\.toolbarVerticalEdge\)\s+private\s+var\s+verticalEdge/g, "private var verticalEdge: VerticalEdge? { nil }");
-            src = src.replace(/\.axisBehavior\(\.verticalPreferred\)/g, "");
-            src = src.replace(/\.visibilityPriority\(\.high\)/g, "");
-            fs.writeFileSync(file, src, "utf8");
-          }
-          if (fs.existsSync("project.yml")) {
-            const lines = fs.readFileSync("project.yml", "utf8").split(/
-?
-/);
-            const out = [];
-            let inOpenClaw = false, inDeps = false, skipPrebuild = false;
-            for (const line of lines) {
-              if (/^  OpenClaw:\s*$/.test(line)) { inOpenClaw = true; inDeps = false; skipPrebuild = false; out.push(line); continue; }
-              if (inOpenClaw && /^  [A-Za-z0-9_-]+:\s*$/.test(line)) { inOpenClaw = false; inDeps = false; skipPrebuild = false; }
-              if (inOpenClaw && /^    dependencies:\s*$/.test(line)) { inDeps = true; out.push(line); continue; }
-              if (inDeps && /^    [a-zA-Z]+:/.test(line)) { inDeps = false; }
-              if (inDeps && /^\s*-\s*target:\s*OpenClawWatchApp\s*$/.test(line)) { continue; }
-              if (inOpenClaw && /^    preBuildScripts:\s*$/.test(line)) { skipPrebuild = true; continue; }
-              if (skipPrebuild) {
-                if (/^    [a-zA-Z]+:/.test(line)) { skipPrebuild = false; } else { continue; }
-              }
-              out.push(line);
-            }
-            fs.writeFileSync("project.yml", out.join("
-"), "utf8");
-          }
-          '
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          for rel in ["Sources/Design/ChatProTab.swift", "Sources/Design/OpenClawProComponents.swift"]:
+              p = Path(rel)
+              if not p.exists():
+                  continue
+              txt = p.read_text(encoding="utf-8")
+              txt = re.sub(
+                  r"@Environment\(\.\s*toolbarVerticalEdge\)\s*private\s+var\s+verticalEdge",
+                  "private var verticalEdge: VerticalEdge? { nil }",
+                  txt,
+              )
+              txt = txt.replace(".axisBehavior(.verticalPreferred)", "")
+              txt = txt.replace(".visibilityPriority(.high)", "")
+              p.write_text(txt, encoding="utf-8")
+          PY
+
+      - name: Prepare project.yml for standalone iOS build
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("project.yml")
+          if not path.exists():
+              raise SystemExit(0)
+
+          lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+          out = []
+          in_openclaw = False
+          in_deps = False
+          skip_prebuild = False
+
+          for line in lines:
+              if re.match(r"^  OpenClaw:\s*$", line):
+                  in_openclaw = True
+                  in_deps = False
+                  skip_prebuild = False
+                  out.append(line)
+                  continue
+              if in_openclaw and re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+                  in_openclaw = False
+                  in_deps = False
+                  skip_prebuild = False
+
+              if in_openclaw and re.match(r"^    dependencies:\s*$", line):
+                  in_deps = True
+                  out.append(line)
+                  continue
+              if in_deps and re.match(r"^    [a-zA-Z]+:", line):
+                  in_deps = False
+
+              if in_deps and re.match(r"^\s*-\s*target:\s*OpenClawWatchApp\s*$", line):
+                  continue
+
+              if in_openclaw and re.match(r"^    preBuildScripts:\s*$", line):
+                  skip_prebuild = True
+                  continue
+              if skip_prebuild:
+                  if re.match(r"^    [a-zA-Z]+:", line):
+                      skip_prebuild = False
+                  else:
+                      continue
+
+              out.append(line)
+
+          path.write_text("".join(out), encoding="utf-8")
+          PY
 
       - name: Generate Xcode project
         working-directory: apps/ios
@@ -105,7 +145,7 @@ jobs:
           set -euo pipefail
           xcodegen generate
 
-      - name: Prepare iOS build configs and file lists
+      - name: Prepare iOS build configs & file lists
         working-directory: apps/ios
         run: |
           set -euo pipefail
@@ -114,12 +154,13 @@ jobs:
             bash ../../scripts/ios-write-version-xcconfig.sh
           fi
           if [ ! -f "build/Version.xcconfig" ]; then
-            printf "OPENCLAW_IOS_VERSION = 2026.11.0
-OPENCLAW_MARKETING_VERSION = 2026.11.0
-OPENCLAW_BUILD_VERSION = 1
-OPENCLAW_GIT_COMMIT = custom-osc
-OPENCLAW_BUILD_TIMESTAMP = 2026-11-28T00:00:00Z
-" > build/Version.xcconfig
+            cat > build/Version.xcconfig <<'EOF'
+          OPENCLAW_IOS_VERSION = 2026.11.0
+          OPENCLAW_MARKETING_VERSION = 2026.11.0
+          OPENCLAW_BUILD_VERSION = 1
+          OPENCLAW_GIT_COMMIT = custom-osc
+          OPENCLAW_BUILD_TIMESTAMP = 2026-11-28T00:00:00Z
+          EOF
           fi
           if [ -f "../../scripts/ios-generate-swift-filelists.sh" ]; then
             bash ../../scripts/ios-generate-swift-filelists.sh
@@ -139,11 +180,12 @@ OPENCLAW_BUILD_TIMESTAMP = 2026-11-28T00:00:00Z
           if [ -z "$SAFE_SUFFIX" ]; then SAFE_SUFFIX="osc"; fi
           CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
 
-          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             -jobs 1             SWIFT_OPTIMIZATION_LEVEL=-Onone             SWIFT_STRICT_CONCURRENCY=minimal             ENABLE_PREVIEWS=NO             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}"             build 2>&1 | tee build/xcodebuild.log | grep -E "(\.swift:[0-9]+:[0-9]+: error:|fatal error:|BUILD SUCCEEDED|BUILD FAILED|\*\* BUILD)" || true
+          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             -jobs 1             SWIFT_OPTIMIZATION_LEVEL=-Onone             SWIFT_COMPILATION_MODE=singlefile             SWIFT_STRICT_CONCURRENCY=minimal             ENABLE_PREVIEWS=NO             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}"             build 2>&1 | tee build/xcodebuild.log | grep -E "(\.swift:[0-9]+:[0-9]+: error:|fatal error:|BUILD SUCCEEDED|BUILD FAILED|\*\* BUILD)" || true
 
           if grep -q "\*\* BUILD FAILED \*\*" build/xcodebuild.log; then
-            echo "FAILED SWIFT FRAMES"
-            grep -n -E "(\.swift:[0-9]+:[0-9]+: error:|fatal error:|Stack dump:|^[1-9][0-9]*\.\s+While )" build/xcodebuild.log || true
+            echo "================ FAILED SWIFT FRAMES ================"
+            grep -n -E "(\.swift:[0-9]+:[0-9]+: error:|fatal error:|^[0-9]+\.\s+While )" build/xcodebuild.log | tail -n 30 || true
+            echo "====================================================="
             exit 1
           fi
 
@@ -156,16 +198,15 @@ OPENCLAW_BUILD_TIMESTAMP = 2026-11-28T00:00:00Z
             echo "No .app bundle found in Release-iphoneos"
             exit 1
           fi
-          rm -rf build/ipa_staging OpenClaw-Custom-OSC.ipa
+          rm -rf build/ipa_staging build/OpenClaw-Custom-OSC.ipa
           mkdir -p build/ipa_staging/Payload
           cp -R "$APP_PATH" build/ipa_staging/Payload/
           cd build/ipa_staging
           zip -qry ../OpenClaw-Custom-OSC.ipa Payload
-          mv ../OpenClaw-Custom-OSC.ipa ../OpenClaw-Custom-OSC-final.ipa
 
       - name: Upload unsigned .ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: OpenClaw-Custom-OSC
-          path: apps/ios/build/OpenClaw-Custom-OSC-final.ipa
+          path: apps/ios/build/OpenClaw-Custom-OSC.ipa
           if-no-files-found: error
