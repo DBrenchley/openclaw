@@ -191,7 +191,7 @@ jobs:
             find Sources -name "*.swift" | sed 's|^|$(SRCROOT)/|' > SwiftSources.input.xcfilelist
           fi
 
-      - name: Build unsigned Debug .app (with full error printout)
+      - name: Build unsigned Debug .app (single-threaded for exact error output)
         working-directory: apps/ios
         env:
           BUNDLE_ID_SUFFIX: ${{ inputs.bundle_id_suffix || 'osc' }}
@@ -202,14 +202,23 @@ jobs:
           if [ -z "$SAFE_SUFFIX" ]; then SAFE_SUFFIX="osc"; fi
           CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
 
-          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -sdk iphoneos             -configuration Debug             -derivedDataPath build/DerivedData             SWIFT_COMPILATION_MODE=singlefile             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             OPENCLAW_DEBUG_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}"             build 2>&1 | tee build/xcodebuild.log | grep -E "(error:|fatal error:|BUILD SUCCEEDED|BUILD FAILED|\*\* BUILD)" || true
+          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -sdk iphoneos             -configuration Debug             -jobs 1             -derivedDataPath build/DerivedData             SWIFT_COMPILATION_MODE=singlefile             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             OPENCLAW_DEBUG_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}"             build > build/xcodebuild.log 2>&1 || true
 
           if grep -q "\*\* BUILD FAILED \*\*" build/xcodebuild.log; then
-            echo "================ BUILD ERRORS ================"
-            grep -n -i -C 2 -E "(error:|fatal error:|ld: |Undefined symbols|Command .* failed)" build/xcodebuild.log || true
-            echo "================ TAIL OF LOG ================"
-            tail -n 40 build/xcodebuild.log || true
-            echo "=============================================="
+            echo "================ FAILED SWIFT COMMAND ================"
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path("build/xcodebuild.log").read_text(encoding="utf-8", errors="replace")
+          lines = text.splitlines()
+          for i, line in enumerate(lines):
+              if "SwiftEmitModule" in line or "SwiftCompile" in line or "error:" in line or "fatal error:" in line or "Command SwiftCompile failed" in line:
+                  if "error:" in line or "failed" in line.lower() or "Assertion" in line or "Stack dump" in line:
+                      start = max(0, i - 4)
+                      end = min(len(lines), i + 8)
+                      print(f"--- Line {i+1} ---")
+                      print("\n".join(lines[start:end]))
+          PY
+            echo "======================================================"
             exit 1
           fi
 
@@ -222,16 +231,15 @@ jobs:
             echo "No .app bundle found in Debug-iphoneos"
             exit 1
           fi
-          rm -rf build/ipa_staging OpenClaw-Custom-OSC.ipa
+          rm -rf build/ipa_staging build/OpenClaw-Custom-OSC.ipa
           mkdir -p build/ipa_staging/Payload
           cp -R "$APP_PATH" build/ipa_staging/Payload/
           cd build/ipa_staging
           zip -qry ../OpenClaw-Custom-OSC.ipa Payload
-          mv ../OpenClaw-Custom-OSC.ipa ../OpenClaw-Custom-OSC-final.ipa
 
       - name: Upload unsigned .ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: OpenClaw-Custom-OSC
-          path: apps/ios/build/OpenClaw-Custom-OSC-final.ipa
+          path: apps/ios/build/OpenClaw-Custom-OSC.ipa
           if-no-files-found: error
