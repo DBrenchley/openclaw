@@ -627,6 +627,7 @@ final class NodeAppModel {
     private let calendarService: any CalendarServicing
     private let remindersService: any RemindersServicing
     private let motionService: any MotionServicing
+    private let oscSendHandler = OscSendHandler()
     private let healthSummaryService: any HealthSummaryServicing
     private let watchMessagingService: any WatchMessagingServicing
     #if DEBUG
@@ -2401,6 +2402,12 @@ final class NodeAppModel {
                 req, defaults: OpenClawPedometerParams(), perform: self.motionService.pedometer)
         case OpenClawHealthCommand.summary.rawValue:
             try await self.handleHealthInvoke(req)
+        case "osc.send":
+            try await self.handleOscInvoke(req, method: "osc.send")
+        case "osc.sendBatch":
+            try await self.handleOscInvoke(req, method: "osc.sendBatch")
+        case "osc.discover":
+            try await self.handleOscInvoke(req, method: "osc.discover")
         case OpenClawTalkCommand.pttStart.rawValue,
              OpenClawTalkCommand.pttStop.rawValue,
              OpenClawTalkCommand.pttCancel.rawValue,
@@ -2754,6 +2761,25 @@ final class NodeAppModel {
         UserDefaults.standard.removeObject(forKey: Self.execApprovalNotificationGuidanceSuppressedKey)
     }
 
+    private func handleOscInvoke(_ req: BridgeInvokeRequest, method: String) async throws -> BridgeInvokeResponse {
+        let result: (ok: Bool, payloadJSON: String?, errorCode: String?, errorMessage: String?)
+        switch method {
+        case "osc.send":
+            result = await self.oscSendHandler.handleOscSend(paramsJson: req.paramsJSON)
+        case "osc.sendBatch":
+            result = await self.oscSendHandler.handleOscSendBatch(paramsJson: req.paramsJSON)
+        case "osc.discover":
+            result = await self.oscSendHandler.handleOscDiscover(paramsJson: req.paramsJSON)
+        default:
+            return Self.unknownInvokeResponse(req)
+        }
+        if result.ok {
+            return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: result.payloadJSON)
+        }
+        let code = result.errorCode ?? "OSC_ERROR"
+        let msg = result.errorMessage ?? "OSC command failed"
+        return Self.failedInvokeResponse(req, code: .unavailable, message: "\(code): \(msg)")
+    }
     private func handleHealthInvoke(_ req: BridgeInvokeRequest) async throws -> BridgeInvokeResponse {
         guard let params = try? Self.decodeParams(OpenClawHealthSummaryParams.self, from: req.paramsJSON) else {
             return Self.failedInvokeResponse(
@@ -3532,6 +3558,7 @@ extension NodeAppModel {
 
         self.gatewayRouteGeneration &+= 1
         self.stopNodeHostStatsPublisher()
+        Task { await self.oscSendHandler.closeAllConnections() }
         self.activeGatewayConnectConfig = nextConfig
         // Each started loop is attempting from here. Without an operator loop (bootstrap pairing)
         // the operator stays idle, and chat follows the node. A same-target restart reconnects.
@@ -3610,6 +3637,7 @@ extension NodeAppModel {
         self.voiceWake.discardCaptureForRouteChange()
         self.gatewayRouteGeneration &+= 1
         self.stopNodeHostStatsPublisher()
+        Task { await self.oscSendHandler.closeAllConnections() }
         nodeGatewayTask?.cancel()
         self.nodeGatewayTask = nil
         operatorGatewayTask?.cancel()
@@ -4730,6 +4758,7 @@ extension NodeAppModel {
     private func handleNodeGatewayRouteInvalidated(routeGeneration: UInt64, stableID: String) {
         guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID) else { return }
         self.stopNodeHostStatsPublisher()
+        Task { await self.oscSendHandler.closeAllConnections() }
         self.invalidateNodePushToTalkRoute()
     }
 
@@ -4742,6 +4771,7 @@ extension NodeAppModel {
         shouldContinue: @escaping @MainActor @Sendable () -> Bool) async
     {
         self.stopNodeHostStatsPublisher()
+        Task { await self.oscSendHandler.closeAllConnections() }
         guard let route = await self.nodeGateway.currentRoute(), shouldContinue(), self.gatewayConnected else { return }
         let gateway = self.nodeGateway
         self.nodeHostStatsTask = Task {
