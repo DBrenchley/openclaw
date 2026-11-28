@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       bundle_id_suffix:
-        description: "Bundle ID suffix to install alongside official OpenClaw (e.g. osc)"
+        description: "Bundle ID suffix so custom app installs alongside official OpenClaw"
         required: false
         default: "osc"
         type: string
@@ -20,6 +20,9 @@ jobs:
   build:
     name: Build Unsigned iOS IPA
     runs-on: macos-26
+    defaults:
+      run:
+        working-directory: apps/ios
 
     steps:
       - name: Checkout repository
@@ -29,15 +32,10 @@ jobs:
 
       - name: Select Xcode 26.4+ (Swift 6.3)
         run: |
-          for candidate in \
-            "/Applications/Xcode_26.6.app" \
-            "/Applications/Xcode_26.5.app" \
-            "/Applications/Xcode_26.4.1.app" \
-            "/Applications/Xcode_26.4.app" \
-            "/Applications/Xcode.app"; do
-            if [ -d "$candidate" ]; then
-              echo "Selecting $candidate"
-              sudo xcode-select -s "$candidate"
+          for XCODE_APP in /Applications/Xcode_26.6.app /Applications/Xcode_26.5.app /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app /Applications/Xcode.app; do
+            if [ -d "$XCODE_APP" ]; then
+              echo "Selecting $XCODE_APP"
+              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
               break
             fi
           done
@@ -49,121 +47,93 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install JavaScript dependencies (for Mermaid preGenCommand)
+      - name: Install JavaScript dependencies (for Mermaid asset build)
+        working-directory: .
         run: |
           corepack enable
           pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Install XcodeGen, SwiftFormat, and SwiftLint
+      - name: Install XcodeGen and Swift linters
         run: |
-          brew install xcodegen swiftformat swiftlint
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          brew list swiftformat >/dev/null 2>&1 || brew install swiftformat
+          brew list swiftlint >/dev/null 2>&1 || brew install swiftlint
 
-      - name: Strip companion watchOS WebRTC target for standalone iPhone build
-        working-directory: apps/ios
+      - name: Skip companion watchOS target in project.yml
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          p = Path("project.yml")
-          text = p.read_text(encoding="utf-8")
-          text = re.sub(
-              r"^\s*# A companion watch application belongs in the standard Watch bundle location\.\n"
-              r"^\s*# PlugIns is for extension products and breaks paired watch installation\.\n"
-              r"^\s*- target: OpenClawWatchApp\n",
-              "",
-              text,
-              flags=re.MULTILINE,
-          )
-          text = re.sub(r"^\s*- target: OpenClawWatchApp\n", "", text, flags=re.MULTILINE)
-          p.write_text(text, encoding="utf-8")
-          print("Removed OpenClawWatchApp embedding dependency from project.yml")
-          PY
+          python3 -c '
+          with open("project.yml", "r", encoding="utf-8") as f:
+              lines = f.readlines()
+          out = []
+          for line in lines:
+              if line.strip() == "- target: OpenClawWatchApp":
+                  continue
+              out.append(line)
+          with open("project.yml", "w", encoding="utf-8") as f:
+              f.writelines(out)
+          '
 
       - name: Generate Xcode project
-        working-directory: apps/ios
         run: |
           if [ -f "project.yml" ]; then
             xcodegen generate
           fi
 
       - name: Prepare iOS build configs and file lists
-        working-directory: apps/ios
         run: |
           mkdir -p build
-          if [ -f "../../scripts/ios-version.sh" ]; then
-            bash ../../scripts/ios-version.sh
-          fi
-          if [ ! -f "build/Version.xcconfig" ]; then
-            cat > build/Version.xcconfig <<'EOF'
-          OPENCLAW_IOS_VERSION = 2026.11.0
-          OPENCLAW_MARKETING_VERSION = 2026.11.0
+          if [ -f "../../scripts/ios-write-version-xcconfig.sh" ]; then
+            bash ../../scripts/ios-write-version-xcconfig.sh
+          elif [ ! -f "build/Version.xcconfig" ]; then
+            cat > build/Version.xcconfig << 'EOF'
+          OPENCLAW_MARKETING_VERSION = 1.0.0
+          OPENCLAW_IOS_VERSION = 1.0.0
           OPENCLAW_BUILD_VERSION = 1
           OPENCLAW_GIT_COMMIT = custom-osc
-          OPENCLAW_BUILD_TIMESTAMP = 2026-11-28T00:00:00Z
+          OPENCLAW_BUILD_TIMESTAMP = 2026-01-01T00:00:00Z
           EOF
           fi
 
-          if [ -f "../../scripts/ios-write-xcfilelists.sh" ]; then
-            bash ../../scripts/ios-write-xcfilelists.sh
-          fi
-          if [ ! -f "SwiftSources.input.xcfilelist" ]; then
-            find Sources ShareExtension ActivityWidget -name "*.swift" -type f | sort | sed 's|^|$(SRCROOT)/|' > SwiftSources.input.xcfilelist
+          if [ -f "../../scripts/ios-generate-xcfilelists.sh" ]; then
+            bash ../../scripts/ios-generate-xcfilelists.sh
+          else
+            find Sources ShareExtension ActivityWidget WatchApp -name "*.swift" 2>/dev/null | sed 's|^|$(SRCROOT)/|' > SwiftSources.input.xcfilelist || true
+            if [ ! -s "SwiftSources.input.xcfilelist" ]; then
+              find Sources -name "*.swift" | sed 's|^|$(SRCROOT)/|' > SwiftSources.input.xcfilelist
+            fi
           fi
 
-      - name: Build unsigned Release app bundle
-        working-directory: apps/ios
+      - name: Build unsigned Release .app
         env:
           BUNDLE_ID_SUFFIX: ${{ inputs.bundle_id_suffix || 'osc' }}
         run: |
-          SAFE_SUFFIX=$(echo "${BUNDLE_ID_SUFFIX}" | tr -cd 'a-zA-Z0-9.-')
-          if [ -z "${SAFE_SUFFIX}" ]; then
-            SAFE_SUFFIX="osc"
+          CLEAN_SUFFIX=$(echo "${BUNDLE_ID_SUFFIX}" | tr -cd 'a-zA-Z0-9.-')
+          if [ -z "$CLEAN_SUFFIX" ]; then
+            CLEAN_SUFFIX="osc"
+          fi
+          CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${CLEAN_SUFFIX}"
+
+          PROJECT_ARG=""
+          if [ -d "OpenClaw.xcodeproj" ]; then
+            PROJECT_ARG="-project OpenClaw.xcodeproj"
           fi
 
-          APP_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
-          SHARE_ID="${APP_ID}.share"
-          WIDGET_ID="${APP_ID}.activity-widget"
-          GROUP_ID="group.${APP_ID}"
+          xcodebuild $PROJECT_ARG             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             OPENCLAW_SHARE_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.share"             OPENCLAW_ACTIVITY_WIDGET_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.activity"             OPENCLAW_WATCH_APP_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.watch"             OPENCLAW_CODE_SIGN_IDENTITY=""             OPENCLAW_CODE_SIGN_STYLE="Manual"             OPENCLAW_DEVELOPMENT_TEAM=""             OPENCLAW_APP_PROFILE=""             OPENCLAW_SHARE_PROFILE=""             OPENCLAW_ACTIVITY_WIDGET_PROFILE=""             OPENCLAW_WATCH_APP_PROFILE=""             CODE_SIGN_IDENTITY=""             CODE_SIGNING_REQUIRED=NO             CODE_SIGNING_ALLOWED=NO             clean build
 
-          xcodebuild \
-            -project OpenClaw.xcodeproj \
-            -scheme OpenClaw \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGN_ALLOWED=NO \
-            CODE_SIGN_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            OPENCLAW_CODE_SIGN_STYLE=Manual \
-            OPENCLAW_CODE_SIGN_IDENTITY="" \
-            OPENCLAW_DEVELOPMENT_TEAM="" \
-            OPENCLAW_APP_PROFILE="" \
-            OPENCLAW_SHARE_PROFILE="" \
-            OPENCLAW_ACTIVITY_WIDGET_PROFILE="" \
-            OPENCLAW_APP_BUNDLE_ID="${APP_ID}" \
-            OPENCLAW_SHARE_BUNDLE_ID="${SHARE_ID}" \
-            OPENCLAW_ACTIVITY_WIDGET_BUNDLE_ID="${WIDGET_ID}" \
-            OPENCLAW_APP_GROUP_ID="${GROUP_ID}" \
-            build
-
-      - name: Package .app into unsigned .ipa
-        working-directory: apps/ios
+      - name: Package .app into .ipa
         run: |
-          rm -rf build/Payload build/OpenClaw-Custom-OSC.ipa
-          mkdir -p build/Payload
           APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then
-            echo "Error: No .app bundle found in Release-iphoneos"
+            echo "Error: Could not find compiled .app bundle"
             exit 1
           fi
-          cp -R "$APP_PATH" build/Payload/
-          cd build
-          zip -qry OpenClaw-Custom-OSC.ipa Payload
+          echo "Found app bundle at: $APP_PATH"
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          cd build/ipa
+          zip -qry ../OpenClaw-Custom-OSC.ipa Payload
 
-      - name: Upload unsigned IPA artifact
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: OpenClaw-Custom-OSC
