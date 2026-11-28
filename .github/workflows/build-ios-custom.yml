@@ -4,10 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       bundle_id_suffix:
-        description: "Bundle ID suffix so this installs alongside official OpenClaw"
+        description: "Bundle ID suffix so it installs alongside official OpenClaw"
         required: false
         default: "osc"
         type: string
+  push:
+    branches:
+      - main
+      - master
+      - custom-ios-osc
+    paths:
+      - "apps/ios/**"
+      - "apps/shared/**"
+      - ".github/workflows/build-ios-custom.yml"
 
 permissions:
   contents: read
@@ -17,10 +26,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-ios:
+  build:
     name: Build Unsigned iOS IPA
     runs-on: macos-26
-    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -31,61 +39,61 @@ jobs:
       - name: Select latest Xcode
         run: |
           XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
-          echo "Using Xcode at: ${XCODE_APP}"
-          sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
+          echo "Selecting $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
-
-      - name: Install build dependencies
-        run: |
-          brew install xcodegen swiftformat swiftlint
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
 
+      - name: Enable Corepack and install Node workspace dependencies
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Install Apple build tools (XcodeGen, SwiftFormat, SwiftLint)
+        run: |
+          brew install xcodegen swiftformat swiftlint
+
       - name: Generate Xcode project
         working-directory: apps/ios
         run: |
           xcodegen generate
 
-      - name: Build unsigned Release app
+      - name: Build unsigned Release app bundle
         working-directory: apps/ios
         env:
-          BUNDLE_ID_SUFFIX: ${{ inputs.bundle_id_suffix }}
+          BUNDLE_ID_SUFFIX: ${{ inputs.bundle_id_suffix || 'osc' }}
         run: |
-          SAFE_SUFFIX=$(echo "${BUNDLE_ID_SUFFIX:-osc}" | tr -cd '[:alnum:].-')
-          SAFE_SUFFIX="${SAFE_SUFFIX:-osc}"
+          SAFE_SUFFIX=$(echo "${BUNDLE_ID_SUFFIX}" | tr -cd 'a-zA-Z0-9')
+          if [ -z "$SAFE_SUFFIX" ]; then
+            SAFE_SUFFIX="osc"
+          fi
           CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
-          echo "Building bundle ID: ${CUSTOM_BUNDLE_ID}"
+          echo "Building with custom bundle ID: ${CUSTOM_BUNDLE_ID}"
 
-          xcodebuild build \
-            -project OpenClaw.xcodeproj \
-            -scheme OpenClaw \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build/DerivedData \
-            OPENCLAW_APP_BUNDLE_ID="${CUSTOM_BUNDLE_ID}" \
-            OPENCLAW_CODE_SIGN_IDENTITY="" \
-            OPENCLAW_CODE_SIGN_STYLE="Manual" \
-            OPENCLAW_DEVELOPMENT_TEAM="" \
-            OPENCLAW_APP_PROFILE="" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM=""
+          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -configuration Release             -sdk iphoneos             -derivedDataPath build/DerivedData             OPENCLAW_APP_BUNDLE_ID="${CUSTOM_BUNDLE_ID}"             CODE_SIGN_IDENTITY=""             CODE_SIGNING_REQUIRED=NO             CODE_SIGNING_ALLOWED=NO             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             build
 
-      - name: Package IPA
+      - name: Package unsigned IPA
         working-directory: apps/ios
         run: |
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: Could not find compiled .app bundle"
+            exit 1
+          fi
+          echo "Found app bundle at: $APP_PATH"
           mkdir -p build/ipa/Payload
-          cp -R build/DerivedData/Build/Products/Release-iphoneos/OpenClaw.app build/ipa/Payload/
+          cp -R "$APP_PATH" build/ipa/Payload/
           cd build/ipa
-          zip -qry OpenClaw-Custom-OSC.ipa Payload
+          zip -qry ../OpenClaw-Custom-OSC.ipa Payload
+          ls -lh ../OpenClaw-Custom-OSC.ipa
 
       - name: Upload IPA Artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e2a0e6e226475c09c5087be96f70 # v4.6.2
         with:
           name: OpenClaw-Custom-OSC
-          path: apps/ios/build/ipa/OpenClaw-Custom-OSC.ipa
+          path: apps/ios/build/OpenClaw-Custom-OSC.ipa
           retention-days: 14
