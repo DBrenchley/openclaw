@@ -49,11 +49,10 @@ jobs:
             brew install xcodegen
           fi
 
-      - name: Select Xcode toolchain (Swift 6.3)
+      - name: Select Xcode 26.4+ (Prefer 26.4 / 26.5)
         run: |
           set -euo pipefail
-          ls -d /Applications/Xcode*.app || true
-          for app in /Applications/Xcode_26.5.app /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app /Applications/Xcode_26.3.app /Applications/Xcode_26.6.app /Applications/Xcode.app; do
+          for app in /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app /Applications/Xcode_26.5.app /Applications/Xcode_26.6.app; do
             if [ -d "$app" ]; then
               sudo xcode-select -s "$app/Contents/Developer"
               break
@@ -62,56 +61,11 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Add Xcode 26.6 SwiftUI toolbar compatibility shim
-        working-directory: apps/ios
-        run: |
-          set -euo pipefail
-          mkdir -p Sources/Design
-          cat > Sources/Design/Xcode266ToolbarCompat.swift <<'EOF'
-          import SwiftUI
-
-          enum ToolbarVerticalEdge: Sendable {
-              case top
-              case bottom
-          }
-
-          private struct ToolbarVerticalEdgeKey: EnvironmentKey {
-              static let defaultValue: ToolbarVerticalEdge? = nil
-          }
-
-          extension EnvironmentValues {
-              var toolbarVerticalEdge: ToolbarVerticalEdge? {
-                  get { self[ToolbarVerticalEdgeKey.self] }
-                  set { self[ToolbarVerticalEdgeKey.self] = newValue }
-              }
-          }
-
-          enum ToolbarAxisBehavior: Sendable {
-              case verticalPreferred
-              case horizontalPreferred
-          }
-
-          enum ToolbarVisibilityPriority: Sendable {
-              case high
-              case medium
-              case low
-          }
-
-          extension ToolbarContent {
-              func axisBehavior(_ behavior: ToolbarAxisBehavior) -> some ToolbarContent {
-                  self
-              }
-
-              func visibilityPriority(_ priority: ToolbarVisibilityPriority) -> some ToolbarContent {
-                  self
-              }
-          }
-          EOF
-
       - name: Prepare project.yml for standalone iOS build
         working-directory: apps/ios
         run: |
           set -euo pipefail
+          rm -f Sources/Design/Xcode266ToolbarCompat.swift
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -192,7 +146,7 @@ jobs:
             find Sources -name "*.swift" | sed 's|^|$(SRCROOT)/|' > SwiftSources.input.xcfilelist
           fi
 
-      - name: Build unsigned Debug .app
+      - name: Build unsigned iOS .app
         working-directory: apps/ios
         env:
           BUNDLE_ID_SUFFIX: ${{ inputs.bundle_id_suffix || 'osc' }}
@@ -208,11 +162,10 @@ jobs:
             -scheme OpenClaw \
             -sdk iphoneos \
             -configuration Debug \
-            -jobs 1 \
             -derivedDataPath build/DerivedData \
+            -jobs 1 \
             SWIFT_COMPILATION_MODE=singlefile \
             SWIFT_STRICT_CONCURRENCY=minimal \
-            SWIFT_ENABLE_EXPLICIT_MODULES=NO \
             ENABLE_PREVIEWS=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -224,10 +177,9 @@ jobs:
             build > build/xcodebuild.log 2>&1 || true
 
           if grep -q "\*\* BUILD FAILED \*\*" build/xcodebuild.log; then
-            echo "================ FAILED SWIFT FRAME ================"
-            grep -n -A 15 "Stack dump:" build/xcodebuild.log | grep -E "(Stack dump:|^[0-9]+-[0-9]+\.|error:|fatal error:|Assertion)" || true
-            grep -n -B 2 -A 5 -E "(: error:|fatal error:)" build/xcodebuild.log | head -n 60 || true
-            echo "===================================================="
+            echo "================ FAILED SWIFT FRAMES ================"
+            grep -n -E "(error:|fatal error:|Assertion failed:|^[0-9]+\.\s+While )" build/xcodebuild.log | tail -n 30 || true
+            echo "====================================================="
             exit 1
           fi
 
@@ -246,14 +198,6 @@ jobs:
           cd build/ipa_staging
           zip -qry ../OpenClaw-Custom-OSC.ipa Payload
           mv ../OpenClaw-Custom-OSC.ipa ../OpenClaw-Custom-OSC-final.ipa
-
-      - name: Upload xcodebuild log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: xcodebuild-log
-          path: apps/ios/build/xcodebuild.log
-          if-no-files-found: ignore
 
       - name: Upload unsigned .ipa artifact
         uses: actions/upload-artifact@v4
