@@ -52,7 +52,7 @@ jobs:
       - name: Select Xcode 26.4+ (Swift 6.3)
         run: |
           set -euo pipefail
-          for app in /Applications/Xcode_26.6.app /Applications/Xcode_26.5.app /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app; do
+          for app in /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app /Applications/Xcode_26.5.app /Applications/Xcode_26.6.app; do
             if [ -d "$app" ]; then
               sudo xcode-select -s "$app/Contents/Developer"
               break
@@ -61,10 +61,11 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Patch Xcode 26.6 SwiftUI toolbar APIs
+      - name: Apply SwiftUI SDK compatibility fixes
         working-directory: apps/ios
         run: |
           set -euo pipefail
+          rm -f Sources/Design/Xcode266ToolbarCompat.swift
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -73,15 +74,15 @@ jobs:
               p = Path(rel)
               if not p.exists():
                   continue
-              text = p.read_text(encoding="utf-8")
-              text = re.sub(
-                  r"@Environment\(\\.toolbarVerticalEdge\)\s+private\s+var\s+verticalEdge",
+              txt = p.read_text(encoding="utf-8")
+              txt = re.sub(
+                  r"@Environment\(\.\s*toolbarVerticalEdge\)\s*private\s+var\s+verticalEdge",
                   "private var verticalEdge: VerticalEdge? { nil }",
-                  text
+                  txt,
               )
-              text = text.replace(".axisBehavior(.verticalPreferred)", "")
-              text = text.replace(".visibilityPriority(.high)", "")
-              p.write_text(text, encoding="utf-8")
+              txt = txt.replace(".axisBehavior(.verticalPreferred)", "")
+              txt = txt.replace(".visibilityPriority(.high)", "")
+              p.write_text(txt, encoding="utf-8")
           PY
 
       - name: Prepare project.yml for standalone iOS build
@@ -179,11 +180,11 @@ jobs:
           if [ -z "$SAFE_SUFFIX" ]; then SAFE_SUFFIX="osc"; fi
           CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
 
-          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             SWIFT_STRICT_CONCURRENCY=minimal             ENABLE_PREVIEWS=NO             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}"             build > build/xcodebuild.log 2>&1 || true
+          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             -jobs 1             SWIFT_OPTIMIZATION_LEVEL=-Onone             SWIFT_COMPILATION_MODE=singlefile             SWIFT_STRICT_CONCURRENCY=minimal             ENABLE_PREVIEWS=NO             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}"             build 2>&1 | tee build/xcodebuild.log | grep -E "(\.swift:[0-9]+:[0-9]+: error:|fatal error:|BUILD SUCCEEDED|BUILD FAILED|\*\* BUILD)" || true
 
           if grep -q "\*\* BUILD FAILED \*\*" build/xcodebuild.log; then
             echo "================ FAILED SWIFT FRAMES ================"
-            grep -n -E "(\.swift:[0-9]+:[0-9]+: error:|fatal error:|^[1-9][0-9]*\.\s+While )" build/xcodebuild.log | head -n 40 || true
+            grep -n -E "(\.swift:[0-9]+:[0-9]+: error:|fatal error:|^[0-9]+\.\s+While )" build/xcodebuild.log | tail -n 30 || true
             echo "====================================================="
             exit 1
           fi
@@ -197,16 +198,15 @@ jobs:
             echo "No .app bundle found in Release-iphoneos"
             exit 1
           fi
-          rm -rf build/ipa_staging OpenClaw-Custom-OSC.ipa
+          rm -rf build/ipa_staging build/OpenClaw-Custom-OSC.ipa
           mkdir -p build/ipa_staging/Payload
           cp -R "$APP_PATH" build/ipa_staging/Payload/
           cd build/ipa_staging
           zip -qry ../OpenClaw-Custom-OSC.ipa Payload
-          mv ../OpenClaw-Custom-OSC.ipa ../OpenClaw-Custom-OSC-final.ipa
 
       - name: Upload unsigned .ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: OpenClaw-Custom-OSC
-          path: apps/ios/build/OpenClaw-Custom-OSC-final.ipa
+          path: apps/ios/build/OpenClaw-Custom-OSC.ipa
           if-no-files-found: error
