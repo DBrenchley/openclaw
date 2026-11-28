@@ -4,10 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       bundle_id_suffix:
-        description: "Custom bundle ID suffix so this installs alongside official OpenClaw"
+        description: "Bundle ID suffix to install alongside official OpenClaw"
         required: false
         default: "osc"
-        type: string
+      app_display_name:
+        description: "App display name on iPhone Home Screen"
+        required: false
+        default: "OpenClaw OSC"
 
 permissions:
   contents: read
@@ -18,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Unsigned Custom iOS IPA
+    name: Build Unsigned iOS IPA
     runs-on: macos-26
     timeout-minutes: 45
 
@@ -28,8 +31,27 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install JS workspace dependencies
+        run: |
+          set -euo pipefail
+          corepack enable
+          pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
       - name: Select Xcode 26.4+ (Swift 6.3)
         run: |
+          set -euo pipefail
           for app in /Applications/Xcode_26.6.app /Applications/Xcode_26.5.app /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app; do
             if [ -d "$app" ]; then
               sudo xcode-select -s "$app/Contents/Developer"
@@ -39,148 +61,129 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
-
-      - name: Install JS workspace dependencies
-        run: |
-          corepack enable
-          pnpm install --frozen-lockfile --ignore-scripts
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Deduplicate Gateway registration and wire OSC commands
+      - name: Prepare project.yml for standalone iOS build
         working-directory: apps/ios
         run: |
-          rm -f Sources/Gateway/GatewayConnectionController+Registration.swift
-          node -e '
-            const fs = require("fs");
-            const p = "Sources/Gateway/GatewayConnectionController+Capabilities.swift";
-            if (fs.existsSync(p)) {
-              let t = fs.readFileSync(p, "utf8");
-              const a = "OpenClawTalkCommand.pttOnce.rawValue,";
-              const r = a + "\n            \"osc.send\",\n            \"osc.sendBatch\",\n            \"osc.discover\",";
-              if (t.includes(a) && !t.includes("\"osc.send\"")) {
-                fs.writeFileSync(p, t.replace(a, r), "utf8");
-                console.log("Injected OSC commands into GatewayConnectionController+Capabilities.swift");
-              }
-            }
-          '
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
-      - name: Exclude companion Watch app and lint scripts from iOS target
-        working-directory: apps/ios
-        run: |
-          node -e '
-            const fs = require("fs");
-            const p = "project.yml";
-            if (fs.existsSync(p)) {
-              const lines = fs.readFileSync(p, "utf8").split(/\r?\n/);
-              const out = [];
-              let inIos = false;
-              let skip = false;
-              for (const line of lines) {
-                if (line.startsWith("  OpenClaw:")) {
-                  inIos = true;
-                } else if (/^  \S.*:$/.test(line)) {
-                  inIos = false;
-                  skip = false;
-                }
-                if (inIos) {
-                  if (line.trim() === "- target: OpenClawWatchApp") continue;
-                  if (line.startsWith("    preBuildScripts:")) {
-                    skip = true;
-                    continue;
-                  }
-                  if (skip) {
-                    if (/^    \S.*:$/.test(line)) {
-                      skip = false;
-                    } else {
-                      continue;
-                    }
-                  }
-                }
-                out.push(line);
-              }
-              fs.writeFileSync(p, out.join("\n"), "utf8");
-            }
-          '
+          path = Path("project.yml")
+          if not path.exists():
+              raise SystemExit(0)
+
+          lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+          out = []
+          in_openclaw = False
+          in_deps = False
+          skip_prebuild = False
+
+          for line in lines:
+              if re.match(r"^  OpenClaw:\s*$", line):
+                  in_openclaw = True
+                  in_deps = False
+                  skip_prebuild = False
+                  out.append(line)
+                  continue
+              if in_openclaw and re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+                  in_openclaw = False
+                  in_deps = False
+                  skip_prebuild = False
+
+              if in_openclaw and re.match(r"^    dependencies:\s*$", line):
+                  in_deps = True
+                  out.append(line)
+                  continue
+              if in_deps and re.match(r"^    [a-zA-Z]+:", line):
+                  in_deps = False
+
+              if in_deps and re.match(r"^\s*-\s*target:\s*OpenClawWatchApp\s*$", line):
+                  continue
+
+              if in_openclaw and re.match(r"^    preBuildScripts:\s*$", line):
+                  skip_prebuild = True
+                  continue
+              if skip_prebuild:
+                  if re.match(r"^    [a-zA-Z]+:", line):
+                      skip_prebuild = False
+                  else:
+                      continue
+
+              out.append(line)
+
+          path.write_text("".join(out), encoding="utf-8")
+          PY
 
       - name: Generate Xcode project
         working-directory: apps/ios
         run: |
-          if [ -f "project.yml" ]; then
-            xcodegen generate
-          fi
+          set -euo pipefail
+          xcodegen generate
 
-      - name: Prepare iOS build configs and file lists
+      - name: Prepare iOS build configs & file lists
         working-directory: apps/ios
         run: |
+          set -euo pipefail
           mkdir -p build
           if [ -f "../../scripts/ios-write-version-xcconfig.sh" ]; then
-            bash ../../scripts/ios-write-version-xcconfig.sh || true
+            bash ../../scripts/ios-write-version-xcconfig.sh
           fi
           if [ ! -f "build/Version.xcconfig" ]; then
-            printf "OPENCLAW_IOS_VERSION = 2026.9.6
-OPENCLAW_MARKETING_VERSION = 2026.9.6
-OPENCLAW_BUILD_VERSION = 1
-OPENCLAW_GIT_COMMIT = custom-osc
-OPENCLAW_BUILD_TIMESTAMP = 2026-11-28T00:00:00Z
-" > build/Version.xcconfig
+            cat > build/Version.xcconfig <<'EOF'
+          OPENCLAW_IOS_VERSION = 2026.11.0
+          OPENCLAW_MARKETING_VERSION = 2026.11.0
+          OPENCLAW_BUILD_VERSION = 1
+          OPENCLAW_GIT_COMMIT = custom-osc
+          OPENCLAW_BUILD_TIMESTAMP = 2026-11-28T00:00:00Z
+          EOF
           fi
-
-          if [ -f "../../scripts/ios-update-xcfilelists.sh" ]; then
-            bash ../../scripts/ios-update-xcfilelists.sh || true
+          if [ -f "../../scripts/ios-generate-swift-filelists.sh" ]; then
+            bash ../../scripts/ios-generate-swift-filelists.sh
           fi
           if [ ! -f "SwiftSources.input.xcfilelist" ]; then
-            find Sources ShareExtension ActivityWidget -name "*.swift" 2>/dev/null | sed 's|^|$(SRCROOT)/|' > SwiftSources.input.xcfilelist
+            find Sources -name "*.swift" | sed 's|^|$(SRCROOT)/|' > SwiftSources.input.xcfilelist
           fi
 
-      - name: Build unsigned Release .app
+      - name: Build unsigned Release .app (with clean error summary)
         working-directory: apps/ios
         env:
           BUNDLE_ID_SUFFIX: ${{ inputs.bundle_id_suffix || 'osc' }}
+          APP_DISPLAY_NAME: ${{ inputs.app_display_name || 'OpenClaw OSC' }}
         run: |
           set -o pipefail
           SAFE_SUFFIX=$(echo "${BUNDLE_ID_SUFFIX}" | tr -cd 'a-zA-Z0-9.-')
           if [ -z "$SAFE_SUFFIX" ]; then SAFE_SUFFIX="osc"; fi
           CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
 
-          PROJECT_ARG=""
-          if [ -d "OpenClaw.xcodeproj" ]; then
-            PROJECT_ARG="-project OpenClaw.xcodeproj"
-          fi
+          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}"             build 2>&1 | tee build/xcodebuild.log | grep -E "(\.swift:[0-9]+:[0-9]+: (error|warning):|fatal error:|error:|BUILD SUCCEEDED|BUILD FAILED|\*\* BUILD)" || true
 
-          set +e
-          xcodebuild             $PROJECT_ARG             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             OPENCLAW_SHARE_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.share"             OPENCLAW_ACTIVITY_WIDGET_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.activity-widget"             OPENCLAW_APP_GROUP_ID="group.${CUSTOM_BUNDLE_ID}"             OPENCLAW_CODE_SIGN_IDENTITY=""             OPENCLAW_CODE_SIGN_STYLE="Manual"             OPENCLAW_DEVELOPMENT_TEAM=""             OPENCLAW_APP_PROFILE=""             OPENCLAW_SHARE_PROFILE=""             OPENCLAW_ACTIVITY_WIDGET_PROFILE=""             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             build 2>&1 | tee build/xcodebuild.log | grep -E "(\*\* BUILD|error:|warning:|PhaseScriptExecution|Compiling|Linking)" || true
-          BUILD_STATUS=${PIPESTATUS[0]}
-          set -e
-
-          if [ "$BUILD_STATUS" -ne 0 ]; then
+          if grep -q "\*\* BUILD FAILED \*\*" build/xcodebuild.log; then
             echo "================ SWIFT COMPILER ERRORS ================"
-            grep -n -C 3 "error:" build/xcodebuild.log | tail -n 80 || tail -n 80 build/xcodebuild.log
+            grep -n -C 3 -E "(\.swift:[0-9]+:[0-9]+: error:|fatal error:)" build/xcodebuild.log || tail -n 60 build/xcodebuild.log
             echo "======================================================="
-            exit "$BUILD_STATUS"
-          fi
-
-      - name: Package into .ipa
-        working-directory: apps/ios
-        run: |
-          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "Error: Could not find compiled .app bundle"
             exit 1
           fi
-          mkdir -p build/ipa/Payload
-          cp -R "$APP_PATH" build/ipa/Payload/
-          cd build/ipa
-          zip -qry ../../OpenClaw-Custom-OSC.ipa Payload
 
-      - name: Upload IPA Artifact
+      - name: Package unsigned .ipa
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "No .app bundle found in Release-iphoneos"
+            exit 1
+          fi
+          rm -rf build/ipa_staging OpenClaw-Custom-OSC.ipa
+          mkdir -p build/ipa_staging/Payload
+          cp -R "$APP_PATH" build/ipa_staging/Payload/
+          cd build/ipa_staging
+          zip -qry ../OpenClaw-Custom-OSC.ipa Payload
+          mv ../OpenClaw-Custom-OSC.ipa ../OpenClaw-Custom-OSC-final.ipa
+
+      - name: Upload unsigned .ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: OpenClaw-Custom-OSC
-          path: apps/ios/OpenClaw-Custom-OSC.ipa
-          retention-days: 14
+          path: apps/ios/build/OpenClaw-Custom-OSC-final.ipa
+          if-no-files-found: error
