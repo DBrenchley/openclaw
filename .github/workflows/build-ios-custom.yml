@@ -52,7 +52,7 @@ jobs:
       - name: Select Xcode 26.4+ (Swift 6.3)
         run: |
           set -euo pipefail
-          for app in /Applications/Xcode_26.6.app /Applications/Xcode_26.5.app /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app; do
+          for app in /Applications/Xcode_26.5.app /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app /Applications/Xcode_26.6.app; do
             if [ -d "$app" ]; then
               sudo xcode-select -s "$app/Contents/Developer"
               break
@@ -61,11 +61,48 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Prepare project.yml and Xcode 26.6 SDK compatibility
+      - name: Prepare project.yml and Xcode 26.6 SwiftUI compat shim
         working-directory: apps/ios
         run: |
           set -euo pipefail
-          cat << 'EOF' > /tmp/prep_ios.py
+          cat > Sources/Design/Xcode266ToolbarCompat.swift << 'EOF'
+          import SwiftUI
+
+          enum OpenClawCompatToolbarVerticalEdge: Sendable {
+              case top
+              case bottom
+          }
+
+          enum OpenClawCompatToolbarAxisBehavior: Sendable {
+              case automatic
+              case verticalPreferred
+              case horizontalPreferred
+          }
+
+          enum OpenClawCompatToolbarVisibilityPriority: Sendable {
+              case automatic
+              case high
+              case low
+          }
+
+          extension EnvironmentValues {
+              var toolbarVerticalEdge: OpenClawCompatToolbarVerticalEdge? {
+                  nil
+              }
+          }
+
+          extension ToolbarContent {
+              func axisBehavior(_ behavior: OpenClawCompatToolbarAxisBehavior) -> some ToolbarContent {
+                  self
+              }
+
+              func visibilityPriority(_ priority: OpenClawCompatToolbarVisibilityPriority) -> some ToolbarContent {
+                  self
+              }
+          }
+          EOF
+
+          cat > /tmp/prep_ios.py << 'EOF'
           from pathlib import Path
           import re
 
@@ -111,15 +148,6 @@ jobs:
                   out.append(line)
 
               path.write_text("".join(out), encoding="utf-8")
-
-          for rel in ["Sources/Design/ChatProTab.swift", "Sources/Design/OpenClawProComponents.swift"]:
-              p = Path(rel)
-              if p.exists():
-                  txt = p.read_text(encoding="utf-8")
-                  txt = txt.replace("@Environment(\.toolbarVerticalEdge) private var verticalEdge", "private var verticalEdge: VerticalEdge? { nil }")
-                  txt = txt.replace(".axisBehavior(.verticalPreferred)", "")
-                  txt = txt.replace(".visibilityPriority(.high)", "")
-                  p.write_text(txt, encoding="utf-8")
           EOF
           python3 /tmp/prep_ios.py
 
@@ -129,7 +157,7 @@ jobs:
           set -euo pipefail
           xcodegen generate
 
-      - name: Prepare iOS build configs and file lists
+      - name: Prepare iOS build configs & file lists
         working-directory: apps/ios
         run: |
           set -euo pipefail
@@ -138,7 +166,13 @@ jobs:
             bash ../../scripts/ios-write-version-xcconfig.sh
           fi
           if [ ! -f "build/Version.xcconfig" ]; then
-            printf 'OPENCLAW_IOS_VERSION = 2026.11.0\nOPENCLAW_MARKETING_VERSION = 2026.11.0\nOPENCLAW_BUILD_VERSION = 1\nOPENCLAW_GIT_COMMIT = custom-osc\nOPENCLAW_BUILD_TIMESTAMP = 2026-11-28T00:00:00Z\n' > build/Version.xcconfig
+            cat > build/Version.xcconfig << 'EOF'
+          OPENCLAW_IOS_VERSION = 2026.11.0
+          OPENCLAW_MARKETING_VERSION = 2026.11.0
+          OPENCLAW_BUILD_VERSION = 1
+          OPENCLAW_GIT_COMMIT = custom-osc
+          OPENCLAW_BUILD_TIMESTAMP = 2026-11-28T00:00:00Z
+          EOF
           fi
           if [ -f "../../scripts/ios-generate-swift-filelists.sh" ]; then
             bash ../../scripts/ios-generate-swift-filelists.sh
@@ -158,11 +192,12 @@ jobs:
           if [ -z "$SAFE_SUFFIX" ]; then SAFE_SUFFIX="osc"; fi
           CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
 
-          xcodebuild -project OpenClaw.xcodeproj -scheme OpenClaw -sdk iphoneos -configuration Release -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" PROVISIONING_PROFILE_SPECIFIER="" OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID" INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}" build 2>&1 | tee build/xcodebuild.log | grep -E "(\.swift:[0-9]+:[0-9]+: (error|warning):|fatal error:|error:|BUILD SUCCEEDED|BUILD FAILED|\*\* BUILD)" || true
+          xcodebuild             -project OpenClaw.xcodeproj             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             CODE_SIGNING_ALLOWED=NO             CODE_SIGNING_REQUIRED=NO             CODE_SIGN_IDENTITY=""             DEVELOPMENT_TEAM=""             PROVISIONING_PROFILE_SPECIFIER=""             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}"             build 2>&1 | tee build/xcodebuild.log | grep -E "(\.swift:[0-9]+:[0-9]+: (error|warning):|fatal error:|BUILD SUCCEEDED|BUILD FAILED|\*\* BUILD)" || true
 
           if grep -q "\*\* BUILD FAILED \*\*" build/xcodebuild.log; then
-            echo "--- SWIFT COMPILER ERRORS ---"
+            echo "=== SWIFT COMPILER ERRORS ==="
             grep -n -C 3 -E "(\.swift:[0-9]+:[0-9]+: error:|fatal error:)" build/xcodebuild.log || tail -n 60 build/xcodebuild.log
+            echo "============================="
             exit 1
           fi
 
