@@ -1,43 +1,74 @@
 import Foundation
 import Network
-import Darwin
+import os
 
-/// Handles "osc.send", "osc.sendBatch", and "osc.discover" node commands on iOS.
+/// Handles "osc.send", "osc.sendBatch", and "osc.discover" node commands.
 /// Defaults to TCP with OSC 1.1 SLIP framing (port 3032) for ETC Ion / Eos consoles,
-/// supporting persistent socket reuse, adaptive batch pacing, multi-packet reply streaming, and UDP.
-public actor OscSendHandler {
-
-    // MARK: - SLIP & OSC Constants
+/// with optional persistent socket reuse, multi-packet reply streaming, and UDP support.
+actor OscSendHandler {
     private static let slipEnd: UInt8 = 0xC0
     private static let slipEsc: UInt8 = 0xDB
     private static let slipEscEnd: UInt8 = 0xDC
     private static let slipEscEsc: UInt8 = 0xDD
 
-    // MARK: - Internal Models
-    public struct DecodedOscMessage: Sendable {
-        public let address: String
-        public let typeTags: String
-        public let args: [OscArgValue]
+    private final class PooledTcpConnection {
+        let connection: NWConnection
+        var isBusy: Bool = false
+        var waiters: [CheckedContinuation<Void, Never>] = []
 
-        func toDictionary() -> [String: Any] {
+        init(connection: NWConnection) {
+            self.connection = connection
+        }
+
+        func acquire() async {
+            if !isBusy {
+                isBusy = true
+                return
+            }
+            await withCheckedContinuation { continuation in
+                waiters.append(continuation)
+            }
+        }
+
+        func release() {
+            if let next = waiters.first {
+                waiters.removeFirst()
+                next.resume()
+            } else {
+                isBusy = false
+            }
+        }
+    }
+
+    private struct DecodedOscMessage: Sendable {
+        let address: String
+        let typeTags: String
+        let args: [OscValue]
+
+        func toJsonObject() -> [String: Any] {
             var jsonArgs: [Any] = []
             for arg in args {
                 switch arg {
-                case .int(let v): jsonArgs.append(v)
-                case .float(let v): jsonArgs.append(v)
-                case .string(let v): jsonArgs.append(v)
-                case .bool(let v): jsonArgs.append(v)
-                case .null: jsonArgs.append(NSNull())
+                case let .int(v):
+                    jsonArgs.append(v)
+                case let .float(v):
+                    jsonArgs.append(v)
+                case let .string(v):
+                    jsonArgs.append(v)
+                case let .bool(v):
+                    jsonArgs.append(v)
+                case .null:
+                    jsonArgs.append(NSNull())
                 }
             }
             return [
                 "address": address,
-                "args": jsonArgs
+                "args": jsonArgs,
             ]
         }
     }
 
-    public enum OscArgValue: Sendable {
+    private enum OscValue: Sendable {
         case int(Int32)
         case float(Float)
         case string(String)
@@ -45,156 +76,166 @@ public actor OscSendHandler {
         case null
     }
 
-    public enum OscHandlerError: LocalizedError {
+    private struct DiscoveredConsole: Sendable {
+        let host: String
+        let port: Int
+        let latencyMs: Int
+        let oscVerified: Bool
+        let reply: DecodedOscMessage?
+
+        func toJsonObject() -> [String: Any] {
+            var dict: [String: Any] = [
+                "host": host,
+                "port": port,
+                "latencyMs": latencyMs,
+                "oscVerified": oscVerified,
+            ]
+            if let reply {
+                dict["reply"] = reply.toJsonObject()
+            }
+            return dict
+        }
+    }
+
+    private enum OscHandlerError: LocalizedError {
         case invalidRequest(String)
         case sendFailed(String)
-        case batchFailed(String)
         case discoveryFailed(String)
-        case timeout
 
-        public var errorDescription: String? {
+        var errorDescription: String? {
             switch self {
-            case .invalidRequest(let msg): return msg
-            case .sendFailed(let msg): return msg
-            case .batchFailed(let msg): return msg
-            case .discoveryFailed(let msg): return msg
-            case .timeout: return "Socket operation timed out"
+            case let .invalidRequest(msg),
+                 let .sendFailed(msg),
+                 let .discoveryFailed(msg):
+                return msg
             }
         }
     }
 
-    private final class PooledTcpConnection {
-        let connection: NWConnection
-        var isClosed = false
-        var readBuffer = Data()
+    private var tcpPool: [String: PooledTcpConnection] = [:]
 
-        init(connection: NWConnection) {
-            self.connection = connection
+    /// Closes and clears all cached persistent TCP sockets (e.g., on disconnect/teardown).
+    func closeAllConnections() {
+        for (_, pooled) in tcpPool {
+            pooled.connection.cancel()
         }
-
-        func close() {
-            guard !isClosed else { return }
-            isClosed = true
-            connection.cancel()
-        }
+        tcpPool.removeAll()
     }
 
-    private var tcpPool: [String: PooledTcpConnection] = [:]
-    private let networkQueue = DispatchQueue(label: "ai.openclaw.osc.network", qos: .userInitiated)
+    // MARK: - osc.send
 
-    public init() {}
-
-    // MARK: - Public Command Entry Points
-
-    /// Handles "osc.send" command with JSON parameters string and returns JSON response string.
-    public func handleOscSend(paramsJson: String?) async throws -> String {
-        guard let params = parseJsonObject(paramsJson) else {
+    func handleOscSend(paramsJson: String?) async throws -> String {
+        guard let params = Self.parseJsonParamsObject(paramsJson) else {
             throw OscHandlerError.invalidRequest("osc.send requires a JSON object")
         }
 
-        let protocolName = (stringParam(params, "protocol") ?? "tcp").lowercased()
+        let protocolName = (Self.stringParam(params, "protocol") ?? "tcp").lowercased()
         guard protocolName == "tcp" || protocolName == "udp" else {
             throw OscHandlerError.invalidRequest("protocol must be \"tcp\" or \"udp\"")
         }
 
-        let defaultPort = protocolName == "tcp" ? 3032 : 9000
-        let host = stringParam(params, "host") ?? "127.0.0.1"
-        let port = min(max(intParam(params, "port") ?? defaultPort, 1), 65535)
+        let defaultPort = (protocolName == "tcp") ? 3032 : 9000
+        let host = Self.stringParam(params, "host") ?? "127.0.0.1"
+        let port = Self.clamp(Self.intParam(params, "port") ?? defaultPort, min: 1, max: 65535)
 
-        guard let address = stringParam(params, "address") else {
+        guard let address = Self.stringParam(params, "address") else {
             throw OscHandlerError.invalidRequest("osc.send requires \"address\"")
         }
 
-        let defaultFraming = protocolName == "tcp" ? "slip" : "raw"
-        let framing = (stringParam(params, "framing") ?? defaultFraming).lowercased()
+        let defaultFraming = (protocolName == "tcp") ? "slip" : "raw"
+        let framing = (Self.stringParam(params, "framing") ?? defaultFraming).lowercased()
         guard framing == "slip" || framing == "length" || framing == "raw" else {
             throw OscHandlerError.invalidRequest("framing must be \"slip\", \"length\", or \"raw\"")
         }
 
-        let persistent = boolParam(params, "persistent") ?? (protocolName == "tcp")
-        let timeoutMs = min(max(intParam(params, "timeoutMs") ?? 3000, 100), 30_000)
-        let expectReply = boolParam(params, "expectReply") ?? false
-        let replyTimeoutMs = min(max(intParam(params, "replyTimeoutMs") ?? 1000, 50), 30_000)
-        let maxReplies = min(max(intParam(params, "maxReplies") ?? 1, 1), 256)
-        let replyIdleMs = min(max(intParam(params, "replyIdleMs") ?? 150, 10), 5_000)
+        let persistent = Self.boolParam(params, "persistent") ?? (protocolName == "tcp")
+        let timeoutMs = Self.clamp(Self.intParam(params, "timeoutMs") ?? 3000, min: 100, max: 30_000)
+        let expectReply = Self.boolParam(params, "expectReply") ?? false
+        let replyTimeoutMs = Self.clamp(Self.intParam(params, "replyTimeoutMs") ?? 1000, min: 50, max: 30_000)
+        let maxReplies = Self.clamp(Self.intParam(params, "maxReplies") ?? 1, min: 1, max: 256)
+        let replyIdleMs = Self.clamp(Self.intParam(params, "replyIdleMs") ?? 150, min: 10, max: 5_000)
 
-        let rawArgs = (params["args"] as? [Any]) ?? []
-        let oscArgs = rawArgs.compactMap { toOscArg($0) }
-        let rawPacket = buildOscPacket(address: address, args: oscArgs)
+        let args = Self.parseOscArgs(params["args"] as? [Any])
+        let rawPacket = Self.buildOscPacket(address: address, args: args)
 
         let replies: [DecodedOscMessage]
-        if protocolName == "tcp" {
-            replies = try await sendTcpOsc(
-                host: host,
-                port: port,
-                rawPacket: rawPacket,
-                framing: framing,
-                persistent: persistent,
-                timeoutMs: timeoutMs,
-                expectReply: expectReply,
-                replyTimeoutMs: replyTimeoutMs,
-                maxReplies: maxReplies,
-                replyIdleMs: replyIdleMs
-            )
-        } else {
-            replies = try await sendUdpOsc(
-                host: host,
-                port: port,
-                rawPacket: rawPacket,
-                expectReply: expectReply,
-                replyTimeoutMs: replyTimeoutMs,
-                maxReplies: maxReplies,
-                replyIdleMs: replyIdleMs
-            )
+        do {
+            if protocolName == "tcp" {
+                replies = try await sendTcpOsc(
+                    host: host,
+                    port: port,
+                    rawPacket: rawPacket,
+                    framing: framing,
+                    persistent: persistent,
+                    timeoutMs: timeoutMs,
+                    expectReply: expectReply,
+                    replyTimeoutMs: replyTimeoutMs,
+                    maxReplies: maxReplies,
+                    replyIdleMs: replyIdleMs
+                )
+            } else {
+                replies = try await sendUdpOsc(
+                    host: host,
+                    port: port,
+                    rawPacket: rawPacket,
+                    expectReply: expectReply,
+                    replyTimeoutMs: replyTimeoutMs,
+                    maxReplies: maxReplies,
+                    replyIdleMs: replyIdleMs
+                )
+            }
+        } catch {
+            throw OscHandlerError.sendFailed(error.localizedDescription)
         }
 
-        var response: [String: Any] = [
+        var responseObj: [String: Any] = [
             "ok": true,
             "protocol": protocolName,
             "framing": framing,
             "host": host,
             "port": port,
-            "address": address
+            "address": address,
         ]
-
         if expectReply {
             if let first = replies.first {
-                response["reply"] = first.toDictionary()
+                responseObj["reply"] = first.toJsonObject()
             }
-            response["replies"] = replies.map { $0.toDictionary() }
+            responseObj["replies"] = replies.map { $0.toJsonObject() }
         }
 
-        return try serializeJsonObject(response)
+        return try Self.encodeJsonObject(responseObj)
     }
 
-    /// Handles "osc.sendBatch" with adaptive backpressure pacing and periodic /eos/ping probes.
-    public func handleOscSendBatch(paramsJson: String?) async throws -> String {
-        guard let params = parseJsonObject(paramsJson) else {
+    // MARK: - osc.sendBatch
+
+    func handleOscSendBatch(paramsJson: String?) async throws -> String {
+        guard let params = Self.parseJsonParamsObject(paramsJson) else {
             throw OscHandlerError.invalidRequest("osc.sendBatch requires a JSON object")
         }
 
-        let protocolName = (stringParam(params, "protocol") ?? "tcp").lowercased()
+        let protocolName = (Self.stringParam(params, "protocol") ?? "tcp").lowercased()
         guard protocolName == "tcp" || protocolName == "udp" else {
             throw OscHandlerError.invalidRequest("protocol must be \"tcp\" or \"udp\"")
         }
 
-        let defaultPort = protocolName == "tcp" ? 3032 : 9000
-        let host = stringParam(params, "host") ?? "127.0.0.1"
-        let port = min(max(intParam(params, "port") ?? defaultPort, 1), 65535)
-        let defaultFraming = protocolName == "tcp" ? "slip" : "raw"
-        let framing = (stringParam(params, "framing") ?? defaultFraming).lowercased()
+        let defaultPort = (protocolName == "tcp") ? 3032 : 9000
+        let host = Self.stringParam(params, "host") ?? "127.0.0.1"
+        let port = Self.clamp(Self.intParam(params, "port") ?? defaultPort, min: 1, max: 65535)
+
+        let defaultFraming = (protocolName == "tcp") ? "slip" : "raw"
+        let framing = (Self.stringParam(params, "framing") ?? defaultFraming).lowercased()
         guard framing == "slip" || framing == "length" || framing == "raw" else {
             throw OscHandlerError.invalidRequest("framing must be \"slip\", \"length\", or \"raw\"")
         }
 
-        let persistent = boolParam(params, "persistent") ?? (protocolName == "tcp")
-        let timeoutMs = min(max(intParam(params, "timeoutMs") ?? 3000, 100), 30_000)
-        let adaptive = boolParam(params, "adaptive") ?? true
-        let initialDelayMs = Int64(min(max(intParam(params, "delayMs") ?? 15, 0), 5_000))
-        let minDelayMs = Int64(min(max(intParam(params, "minDelayMs") ?? 3, 0), 5_000))
-        let maxDelayMs = Int64(min(max(intParam(params, "maxDelayMs") ?? 150, Int(minDelayMs)), 10_000))
-        let pingEvery = min(max(intParam(params, "pingEvery") ?? 25, 0), 1_000)
-        let pingWarnMs = Int64(min(max(intParam(params, "pingWarnMs") ?? 50, 5), 10_000))
+        let persistent = Self.boolParam(params, "persistent") ?? (protocolName == "tcp")
+        let timeoutMs = Self.clamp(Self.intParam(params, "timeoutMs") ?? 3000, min: 100, max: 30_000)
+        let adaptive = Self.boolParam(params, "adaptive") ?? true
+        let initialDelayMs = Self.clamp(Self.intParam(params, "delayMs") ?? 15, min: 0, max: 5_000)
+        let minDelayMs = Self.clamp(Self.intParam(params, "minDelayMs") ?? 3, min: 0, max: 5_000)
+        let maxDelayMs = Self.clamp(Self.intParam(params, "maxDelayMs") ?? 150, min: minDelayMs, max: 10_000)
+        let pingEvery = Self.clamp(Self.intParam(params, "pingEvery") ?? 25, min: 0, max: 1_000)
+        let pingWarnMs = Self.clamp(Self.intParam(params, "pingWarnMs") ?? 50, min: 5, max: 10_000)
 
         guard let commands = params["commands"] as? [Any] else {
             throw OscHandlerError.invalidRequest("osc.sendBatch requires a \"commands\" array")
@@ -203,7 +244,7 @@ public actor OscSendHandler {
         struct BatchItem {
             let address: String
             let rawPacket: Data
-            let explicitDelayMs: Int64?
+            let explicitDelayMs: Int?
         }
 
         var items: [BatchItem] = []
@@ -213,14 +254,14 @@ public actor OscSendHandler {
             guard let obj = el as? [String: Any] else {
                 throw OscHandlerError.invalidRequest("commands[\(idx)] must be a JSON object")
             }
-            guard let addr = stringParam(obj, "address") else {
+            guard let addr = Self.stringParam(obj, "address") else {
                 throw OscHandlerError.invalidRequest("commands[\(idx)] missing \"address\"")
             }
-            let args = ((obj["args"] as? [Any]) ?? []).compactMap { toOscArg($0) }
-            let overrideDelay: Int64? = intParam(obj, "delayMs").map { Int64(min(max($0, 0), 10_000)) }
+            let args = Self.parseOscArgs(obj["args"] as? [Any])
+            let overrideDelay = Self.intParam(obj, "delayMs").map { Self.clamp($0, min: 0, max: 10_000) }
             items.append(BatchItem(
                 address: addr,
-                rawPacket: buildOscPacket(address: addr, args: args),
+                rawPacket: Self.buildOscPacket(address: addr, args: args),
                 explicitDelayMs: overrideDelay
             ))
         }
@@ -231,99 +272,69 @@ public actor OscSendHandler {
         var writeEmaNs: Double = 0.0
         var cleanStreak = 0
         var pingCount = 0
-        var totalPingMs: Int64 = 0
+        var totalPingMs = 0
 
-        if protocolName == "tcp" {
-            let key = "\(host):\(port)"
-            let pooledConn: PooledTcpConnection
-            if persistent {
-                pooledConn = try await getOrCreateTcpConnection(key: key, host: host, port: port, timeoutMs: timeoutMs)
-            } else {
-                let rawConn = try await openTcpConnection(host: host, port: port, timeoutMs: timeoutMs)
-                pooledConn = PooledTcpConnection(connection: rawConn)
-            }
-
-            defer {
-                if !persistent {
-                    pooledConn.close()
-                }
-            }
-
-            let pingBytes: Data? = (pingEvery > 0)
-                ? frameTcpPacket(rawPacket: buildOscPacket(address: "/eos/ping", args: [.string("batch_probe")]), framing: framing)
+        func runTcpWriteLoop(on connection: NWConnection) async throws {
+            let pingBytes: Data? = (pingEvery > 0 && protocolName == "tcp")
+                ? Self.frameTcpPacket(
+                    rawPacket: Self.buildOscPacket(address: "/eos/ping", args: [.string("batch_probe")]),
+                    framing: framing
+                )
                 : nil
 
-            do {
-                for (index, item) in items.enumerated() {
-                    let framed = frameTcpPacket(rawPacket: item.rawPacket, framing: framing)
-                    let tWrite0 = DispatchTime.now().uptimeNanoseconds
-                    try await sendData(framed, on: pooledConn.connection, timeoutMs: timeoutMs)
-                    let writeNs = max(Int64(DispatchTime.now().uptimeNanoseconds - tWrite0), 1)
-
-                    if adaptive && item.explicitDelayMs == nil {
-                        if writeEmaNs == 0.0 {
-                            writeEmaNs = Double(writeNs)
-                        } else {
-                            if Double(writeNs) > writeEmaNs * 2.2 && writeNs > 1_500_000 {
-                                let bumped = Int64(Double(currentDelay) * 1.5) + 2
-                                currentDelay = min(max(bumped, minDelayMs), maxDelayMs)
-                                cleanStreak = 0
-                            } else {
-                                cleanStreak += 1
-                                if cleanStreak >= 5 && currentDelay > minDelayMs {
-                                    currentDelay = max(currentDelay - 1, minDelayMs)
-                                    cleanStreak = 0
-                                }
-                            }
-                            writeEmaNs = (0.2 * Double(writeNs)) + (0.8 * writeEmaNs)
-                        }
-                    }
-
-                    if let pingBytes = pingBytes, pingEvery > 0, (index + 1) % pingEvery == 0, index < items.count - 1 {
-                        let tPing0 = DispatchTime.now().uptimeNanoseconds
-                        try await sendData(pingBytes, on: pooledConn.connection, timeoutMs: timeoutMs)
-                        _ = try? await readTcpReplies(
-                            pooled: pooledConn,
-                            framing: framing,
-                            replyTimeoutMs: 400,
-                            maxReplies: 1,
-                            replyIdleMs: 25
-                        )
-                        let pingMs = Int64((DispatchTime.now().uptimeNanoseconds - tPing0) / 1_000_000)
-                        pingCount += 1
-                        totalPingMs += pingMs
-
-                        if adaptive {
-                            if pingMs > pingWarnMs {
-                                let bumped = Int64(Double(currentDelay) * 1.75) + 4
-                                currentDelay = min(max(bumped, minDelayMs), maxDelayMs)
-                                cleanStreak = 0
-                            } else if pingMs < (pingWarnMs / 2) && currentDelay > minDelayMs {
-                                currentDelay = max(currentDelay - 1, minDelayMs)
-                            }
-                        }
-                    }
-
-                    if currentDelay < minSeen { minSeen = currentDelay }
-                    if currentDelay > peakSeen { peakSeen = currentDelay }
-
-                    let sleepMs = item.explicitDelayMs ?? currentDelay
-                    if sleepMs > 0 && index < items.count - 1 {
-                        try await Task.sleep(nanoseconds: UInt64(sleepMs) * 1_000_000)
-                    }
-                }
-            } catch {
-                if persistent {
-                    removeTcpConnection(key: key, conn: pooledConn)
-                }
-                throw error
-            }
-        } else {
-            let udpConn = try await openUdpConnection(host: host, port: port, timeoutMs: timeoutMs)
-            defer { udpConn.cancel() }
-
             for (index, item) in items.enumerated() {
-                try await sendData(item.rawPacket, on: udpConn, timeoutMs: timeoutMs)
+                let framed = Self.frameTcpPacket(rawPacket: item.rawPacket, framing: framing)
+                let tWrite0 = DispatchTime.now().uptimeNanoseconds
+                try await Self.sendData(framed, on: connection)
+                let tWrite1 = DispatchTime.now().uptimeNanoseconds
+                let writeNs = max(Int64(1), Int64(bitPattern: tWrite1 &- tWrite0))
+
+                if adaptive && item.explicitDelayMs == nil {
+                    if writeEmaNs == 0.0 {
+                        writeEmaNs = Double(writeNs)
+                    } else {
+                        if Double(writeNs) > writeEmaNs * 2.2 && writeNs > 1_500_000 {
+                            currentDelay = Self.clamp(Int(Double(currentDelay) * 1.5) + 2, min: minDelayMs, max: maxDelayMs)
+                            cleanStreak = 0
+                        } else {
+                            cleanStreak += 1
+                            if cleanStreak >= 5 && currentDelay > minDelayMs {
+                                currentDelay = max(minDelayMs, currentDelay - 1)
+                                cleanStreak = 0
+                            }
+                        }
+                        writeEmaNs = (0.2 * Double(writeNs)) + (0.8 * writeEmaNs)
+                    }
+                }
+
+                if let pingBytes, pingEvery > 0, (index + 1) % pingEvery == 0, index < items.count - 1 {
+                    let tPing0 = DispatchTime.now().uptimeNanoseconds
+                    try await Self.sendData(pingBytes, on: connection)
+                    _ = try? await Self.readTcpReplies(
+                        from: connection,
+                        framing: framing,
+                        replyTimeoutMs: 400,
+                        maxReplies: 1,
+                        replyIdleMs: 25
+                    )
+                    let tPing1 = DispatchTime.now().uptimeNanoseconds
+                    let pingMs = Int(Int64(bitPattern: tPing1 &- tPing0) / 1_000_000)
+                    pingCount += 1
+                    totalPingMs += pingMs
+
+                    if adaptive {
+                        if pingMs > pingWarnMs {
+                            currentDelay = Self.clamp(Int(Double(currentDelay) * 1.75) + 4, min: minDelayMs, max: maxDelayMs)
+                            cleanStreak = 0
+                        } else if pingMs < (pingWarnMs / 2) && currentDelay > minDelayMs {
+                            currentDelay = max(minDelayMs, currentDelay - 1)
+                        }
+                    }
+                }
+
+                if currentDelay < minSeen { minSeen = currentDelay }
+                if currentDelay > peakSeen { peakSeen = currentDelay }
+
                 let sleepMs = item.explicitDelayMs ?? currentDelay
                 if sleepMs > 0 && index < items.count - 1 {
                     try await Task.sleep(nanoseconds: UInt64(sleepMs) * 1_000_000)
@@ -331,8 +342,42 @@ public actor OscSendHandler {
             }
         }
 
-        let avgPingMs: Int64 = pingCount > 0 ? (totalPingMs / Int64(pingCount)) : -1
-        let response: [String: Any] = [
+        do {
+            if protocolName == "tcp" {
+                if persistent {
+                    let key = "\(host):\(port)"
+                    let pooled = try await getOrCreateTcpConnection(key: key, host: host, port: port, timeoutMs: timeoutMs)
+                    await pooled.acquire()
+                    do {
+                        try await runTcpWriteLoop(on: pooled.connection)
+                        pooled.release()
+                    } catch {
+                        pooled.release()
+                        removeTcpConnection(key: key, pooled: pooled)
+                        throw error
+                    }
+                } else {
+                    let conn = try await Self.openConnection(host: host, port: port, useUdp: false, timeoutMs: timeoutMs)
+                    defer { conn.cancel() }
+                    try await runTcpWriteLoop(on: conn)
+                }
+            } else {
+                let conn = try await Self.openConnection(host: host, port: port, useUdp: true, timeoutMs: timeoutMs)
+                defer { conn.cancel() }
+                for (index, item) in items.enumerated() {
+                    try await Self.sendData(item.rawPacket, on: conn)
+                    let sleepMs = item.explicitDelayMs ?? currentDelay
+                    if sleepMs > 0 && index < items.count - 1 {
+                        try await Task.sleep(nanoseconds: UInt64(sleepMs) * 1_000_000)
+                    }
+                }
+            }
+        } catch {
+            throw OscHandlerError.sendFailed(error.localizedDescription)
+        }
+
+        let avgPingMs = pingCount > 0 ? (totalPingMs / pingCount) : -1
+        let responseObj: [String: Any] = [
             "ok": true,
             "protocol": protocolName,
             "framing": framing,
@@ -343,16 +388,17 @@ public actor OscSendHandler {
             "minDelayMs": minSeen,
             "peakDelayMs": peakSeen,
             "pingCount": pingCount,
-            "avgPingMs": avgPingMs
+            "avgPingMs": avgPingMs,
         ]
-        return try serializeJsonObject(response)
+        return try Self.encodeJsonObject(responseObj)
     }
 
-    /// Scans active IPv4 /24 subnets (or an explicit subnet) for ETC Eos/Ion consoles on TCP port 3032.
-    public func handleOscDiscover(paramsJson: String?) async throws -> String {
+    // MARK: - osc.discover
+
+    func handleOscDiscover(paramsJson: String?) async throws -> String {
         let params: [String: Any]
-        if let raw = paramsJson, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard let parsed = parseJsonObject(raw) else {
+        if let trimmed = paramsJson?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            guard let parsed = Self.parseJsonParamsObject(trimmed) else {
                 throw OscHandlerError.invalidRequest("osc.discover requires a JSON object")
             }
             params = parsed
@@ -360,101 +406,98 @@ public actor OscSendHandler {
             params = [:]
         }
 
-        let port = min(max(intParam(params, "port") ?? 3032, 1), 65535)
-        let timeoutMs = min(max(intParam(params, "timeoutMs") ?? 350, 50), 5_000)
-        let probePing = boolParam(params, "probePing") ?? true
-        let explicitSubnet = stringParam(params, "subnet")
+        let port = Self.clamp(Self.intParam(params, "port") ?? 3032, min: 1, max: 65535)
+        let timeoutMs = Self.clamp(Self.intParam(params, "timeoutMs") ?? 350, min: 50, max: 5_000)
+        let probePing = Self.boolParam(params, "probePing") ?? true
+        let explicitSubnet = Self.stringParam(params, "subnet")
 
         let prefixes: [String]
-        if let sub = explicitSubnet {
-            let trimmed = sub.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if let explicitSubnet {
+            let trimmed = explicitSubnet.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
             let parts = trimmed.split(separator: ".")
             guard parts.count >= 3 else {
                 throw OscHandlerError.invalidRequest("subnet must look like \"10.101.90\"")
             }
             prefixes = ["\(parts[0]).\(parts[1]).\(parts[2])"]
         } else {
-            prefixes = detectLocalSubnets()
+            prefixes = Self.detectLocalSubnets()
         }
 
         guard !prefixes.isEmpty else {
             throw OscHandlerError.discoveryFailed("no active IPv4 subnets found on device")
         }
 
-        let discovered = await scanSubnets(prefixes: prefixes, port: port, timeoutMs: timeoutMs, probePing: probePing)
+        let discovered = await Self.scanSubnets(
+            prefixes: prefixes,
+            port: port,
+            timeoutMs: timeoutMs,
+            probePing: probePing
+        )
 
         let result: [String: Any] = [
             "ok": true,
             "port": port,
             "subnetsScanned": prefixes.map { "\($0).0/24" },
             "count": discovered.count,
-            "consoles": discovered
+            "consoles": discovered.map { $0.toJsonObject() },
         ]
-        return try serializeJsonObject(result)
+        return try Self.encodeJsonObject(result)
     }
 
-    /// Closes and clears all cached persistent TCP connections (call on gateway disconnect/teardown).
-    public func closeAllConnections() {
-        for (_, conn) in tcpPool {
-            conn.close()
-        }
-        tcpPool.removeAll()
-    }
-
-    // MARK: - TCP & UDP Transport Helpers
+    // MARK: - TCP / UDP Transport Helpers
 
     private func sendTcpOsc(
         host: String,
         port: Int,
         rawPacket: Data,
         framing: String,
-        persistent: Bool,
+        persistent: BooleanLiteralType,
         timeoutMs: Int,
         expectReply: Bool,
         replyTimeoutMs: Int,
         maxReplies: Int,
         replyIdleMs: Int
     ) async throws -> [DecodedOscMessage] {
-        let framedBytes = frameTcpPacket(rawPacket: rawPacket, framing: framing)
+        let framedBytes = Self.frameTcpPacket(rawPacket: rawPacket, framing: framing)
 
         if !persistent {
-            let conn = try await openTcpConnection(host: host, port: port, timeoutMs: timeoutMs)
-            let pooled = PooledTcpConnection(connection: conn)
-            defer { pooled.close() }
-
-            try await sendData(framedBytes, on: conn, timeoutMs: timeoutMs)
-            if expectReply {
-                return try await readTcpReplies(
-                    pooled: pooled,
-                    framing: framing,
-                    replyTimeoutMs: replyTimeoutMs,
-                    maxReplies: maxReplies,
-                    replyIdleMs: replyIdleMs
-                )
-            }
-            return []
+            let conn = try await Self.openConnection(host: host, port: port, useUdp: false, timeoutMs: timeoutMs)
+            defer { conn.cancel() }
+            try await Self.sendData(framedBytes, on: conn)
+            guard expectReply else { return [] }
+            return try await Self.readTcpReplies(
+                from: conn,
+                framing: framing,
+                replyTimeoutMs: replyTimeoutMs,
+                maxReplies: maxReplies,
+                replyIdleMs: replyIdleMs
+            )
         }
 
         let key = "\(host):\(port)"
         var attempt = 0
         while true {
             let pooled = try await getOrCreateTcpConnection(key: key, host: host, port: port, timeoutMs: timeoutMs)
+            await pooled.acquire()
             do {
-                // Drain stale unsolicited bytes buffered prior to this request
-                pooled.readBuffer.removeAll(keepingCapacity: true)
-                try await sendData(framedBytes, on: pooled.connection, timeoutMs: timeoutMs)
+                try await Self.sendData(framedBytes, on: pooled.connection)
+                let replies: [DecodedOscMessage]
                 if expectReply {
-                    return try await readTcpReplies(
-                        pooled: pooled,
+                    replies = try await Self.readTcpReplies(
+                        from: pooled.connection,
                         framing: framing,
                         replyTimeoutMs: replyTimeoutMs,
                         maxReplies: maxReplies,
                         replyIdleMs: replyIdleMs
                     )
+                } else {
+                    replies = []
                 }
-                return []
+                pooled.release()
+                return replies
             } catch {
-                removeTcpConnection(key: key, conn: pooled)
+                pooled.release()
+                removeTcpConnection(key: key, pooled: pooled)
                 if attempt >= 1 {
                     throw error
                 }
@@ -469,245 +512,28 @@ public actor OscSendHandler {
         port: Int,
         timeoutMs: Int
     ) async throws -> PooledTcpConnection {
-        if let existing = tcpPool[key], !existing.isClosed, existing.connection.state == .ready {
+        if let existing = tcpPool[key], existing.connection.state == .ready {
             return existing
         }
         if let stale = tcpPool.removeValue(forKey: key) {
-            stale.close()
+            stale.connection.cancel()
         }
 
-        let nwConn = try await openTcpConnection(host: host, port: port, timeoutMs: timeoutMs)
-        let created = PooledTcpConnection(connection: nwConn)
+        let conn = try await Self.openConnection(host: host, port: port, useUdp: false, timeoutMs: timeoutMs)
+        if let race = tcpPool[key], race.connection.state == .ready {
+            conn.cancel()
+            return race
+        }
+        let created = PooledTcpConnection(connection: conn)
         tcpPool[key] = created
         return created
     }
 
-    private func removeTcpConnection(key: String, conn: PooledTcpConnection) {
-        if tcpPool[key] === conn {
+    private func removeTcpConnection(key: String, pooled: PooledTcpConnection) {
+        if tcpPool[key] === pooled {
             tcpPool.removeValue(forKey: key)
         }
-        conn.close()
-    }
-
-    private func openTcpConnection(host: String, port: Int, timeoutMs: Int) async throws -> NWConnection {
-        let tcpOptions = NWProtocolTCP.Options()
-        tcpOptions.noDelay = true
-        tcpOptions.enableKeepalive = true
-        tcpOptions.connectionTimeout = max(1, (timeoutMs + 999) / 1000)
-
-        let params = NWParameters(tls: nil, tcp: tcpOptions)
-        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
-            throw OscHandlerError.invalidRequest("Invalid port \(port)")
-        }
-
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
-        try await waitUntilReady(connection: connection, timeoutMs: timeoutMs)
-        return connection
-    }
-
-    private func openUdpConnection(host: String, port: Int, timeoutMs: Int) async throws -> NWConnection {
-        let udpOptions = NWProtocolUDP.Options()
-        let params = NWParameters(dtls: nil, udp: udpOptions)
-        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
-            throw OscHandlerError.invalidRequest("Invalid port \(port)")
-        }
-
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
-        try await waitUntilReady(connection: connection, timeoutMs: timeoutMs)
-        return connection
-    }
-
-    private func waitUntilReady(connection: NWConnection, timeoutMs: Int) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    var resumed = false
-                    connection.stateUpdateHandler = { state in
-                        guard !resumed else { return }
-                        switch state {
-                        case .ready:
-                            resumed = true
-                            continuation.resume()
-                        case .failed(let err):
-                            resumed = true
-                            continuation.resume(throwing: err)
-                        case .cancelled:
-                            resumed = true
-                            continuation.resume(throwing: OscHandlerError.sendFailed("Connection cancelled"))
-                        default:
-                            break
-                        }
-                    }
-                    connection.start(queue: self.networkQueue)
-                }
-            }
-
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000)
-                connection.cancel()
-                throw OscHandlerError.timeout
-            }
-
-            _ = try await group.next()
-            group.cancelAll()
-        }
-    }
-
-    private func sendData(_ data: Data, on connection: NWConnection, timeoutMs: Int) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    connection.send(content: data, completion: .contentProcessed { error in
-                        if let error = error {
-                            continuation.resume(throwing: error)
-                        } else {
-                            continuation.resume()
-                        }
-                    })
-                }
-            }
-
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000)
-                throw OscHandlerError.timeout
-            }
-
-            _ = try await group.next()
-            group.cancelAll()
-        }
-    }
-
-    private func receiveChunk(on connection: NWConnection, maxBytes: Int = 8192, timeoutMs: Int) async throws -> Data {
-        try await withThrowingTaskGroup(of: Data.self) { group in
-            group.addTask {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-                    connection.receive(minimumIncompleteLength: 1, maximumLength: maxBytes) { content, _, isComplete, error in
-                        if let error = error {
-                            continuation.resume(throwing: error)
-                        } else if let content = content, !content.isEmpty {
-                            continuation.resume(returning: content)
-                        } else if isComplete {
-                            continuation.resume(returning: Data())
-                        } else {
-                            continuation.resume(returning: Data())
-                        }
-                    }
-                }
-            }
-
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000)
-                throw OscHandlerError.timeout
-            }
-
-            let result = try await group.next()!
-            group.cancelAll()
-            return result
-        }
-    }
-
-    private func readTcpReplies(
-        pooled: PooledTcpConnection,
-        framing: String,
-        replyTimeoutMs: Int,
-        maxReplies: Int,
-        replyIdleMs: Int
-    ) async throws -> [DecodedOscMessage] {
-        var results: [DecodedOscMessage] = []
-
-        while results.count < maxReplies {
-            let currentTimeout = results.isEmpty ? replyTimeoutMs : replyIdleMs
-            let frameBytes: Data?
-            do {
-                switch framing {
-                case "slip":
-                    frameBytes = try await readSlipFrame(pooled: pooled, timeoutMs: currentTimeout)
-                case "length":
-                    frameBytes = try await readLengthPrefixedFrame(pooled: pooled, timeoutMs: currentTimeout)
-                default:
-                    let chunk = try await receiveChunk(on: pooled.connection, maxBytes: 4096, timeoutMs: currentTimeout)
-                    frameBytes = chunk.isEmpty ? nil : chunk
-                }
-            } catch OscHandlerError.timeout {
-                break
-            }
-
-            guard let bytes = frameBytes, !bytes.isEmpty else { break }
-            if let decoded = decodeOscPacket(bytes) {
-                results.append(decoded)
-            }
-        }
-
-        return results
-    }
-
-    private func readSlipFrame(pooled: PooledTcpConnection, timeoutMs: Int) async throws -> Data? {
-        var output = Data()
-        var started = false
-        var escapeNext = false
-
-        while true {
-            if pooled.readBuffer.isEmpty {
-                let chunk = try await receiveChunk(on: pooled.connection, maxBytes: 4096, timeoutMs: timeoutMs)
-                if chunk.isEmpty {
-                    return output.isEmpty ? nil : output
-                }
-                pooled.readBuffer.append(chunk)
-            }
-
-            while !pooled.readBuffer.isEmpty {
-                let b = pooled.readBuffer.removeFirst()
-                if escapeNext {
-                    escapeNext = false
-                    switch b {
-                    case Self.slipEscEnd: output.append(Self.slipEnd)
-                    case Self.slipEscEsc: output.append(Self.slipEsc)
-                    default: output.append(b)
-                    }
-                    continue
-                }
-
-                switch b {
-                case Self.slipEnd:
-                    if started && !output.isEmpty {
-                        return output
-                    }
-                    started = true
-                case Self.slipEsc:
-                    started = true
-                    escapeNext = true
-                default:
-                    started = true
-                    output.append(b)
-                }
-            }
-        }
-    }
-
-    private func readLengthPrefixedFrame(pooled: PooledTcpConnection, timeoutMs: Int) async throws -> Data? {
-        while pooled.readBuffer.count < 4 {
-            let chunk = try await receiveChunk(on: pooled.connection, maxBytes: 4096, timeoutMs: timeoutMs)
-            if chunk.isEmpty { return nil }
-            pooled.readBuffer.append(chunk)
-        }
-
-        let header = pooled.readBuffer.prefix(4)
-        let len = header.withUnsafeBytes { ptr -> Int32 in
-            Int32(bigEndian: ptr.load(as: Int32.self))
-        }
-        guard len > 0 && len <= 1_048_576 else { return nil }
-        let totalNeeded = 4 + Int(len)
-
-        while pooled.readBuffer.count < totalNeeded {
-            let chunk = try await receiveChunk(on: pooled.connection, maxBytes: 4096, timeoutMs: timeoutMs)
-            if chunk.isEmpty { return nil }
-            pooled.readBuffer.append(chunk)
-        }
-
-        pooled.readBuffer.removeFirst(4)
-        let body = Data(pooled.readBuffer.prefix(Int(len)))
-        pooled.readBuffer.removeFirst(Int(len))
-        return body
+        pooled.connection.cancel()
     }
 
     private func sendUdpOsc(
@@ -719,112 +545,334 @@ public actor OscSendHandler {
         maxReplies: Int,
         replyIdleMs: Int
     ) async throws -> [DecodedOscMessage] {
-        let connection = try await openUdpConnection(host: host, port: port, timeoutMs: max(replyTimeoutMs, 1000))
-        defer { connection.cancel() }
+        let conn = try await Self.openConnection(host: host, port: port, useUdp: true, timeoutMs: replyTimeoutMs)
+        defer { conn.cancel() }
 
-        try await sendData(rawPacket, on: connection, timeoutMs: max(replyTimeoutMs, 1000))
-        if !expectReply { return [] }
+        try await Self.sendData(rawPacket, on: conn)
+        guard expectReply else { return [] }
 
         var replies: [DecodedOscMessage] = []
         while replies.count < maxReplies {
-            let currentTimeout = replies.isEmpty ? replyTimeoutMs : replyIdleMs
-            do {
-                let bytes = try await receiveChunk(on: connection, maxBytes: 8192, timeoutMs: currentTimeout)
-                if bytes.isEmpty { break }
-                if let decoded = decodeOscPacket(bytes) {
-                    replies.append(decoded)
-                }
-            } catch OscHandlerError.timeout {
+            let timeout = replies.isEmpty ? replyTimeoutMs : replyIdleMs
+            guard let chunk = try? await Self.receiveChunk(from: conn, maxBytes: 8192, timeoutMs: timeout),
+                  !chunk.isEmpty
+            else {
                 break
+            }
+            if let decoded = Self.decodeOscPacket(chunk) {
+                replies.append(decoded)
             }
         }
         return replies
     }
 
+    private static func openConnection(
+        host: String,
+        port: Int,
+        useUdp: Bool,
+        timeoutMs: Int
+    ) async throws -> NWConnection {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+            throw OscHandlerError.invalidRequest("Invalid port: \(port)")
+        }
+        let nwHost = NWEndpoint.Host(host)
+        let parameters: NWParameters
+        if useUdp {
+            parameters = .udp
+        } else {
+            let tcpOptions = NWProtocolTCP.Options()
+            tcpOptions.noDelay = true
+            tcpOptions.enableKeepalive = true
+            tcpOptions.connectionTimeout = max(1, (timeoutMs + 999) / 1000)
+            parameters = NWParameters(tls: nil, tcp: tcpOptions)
+        }
+
+        let connection = NWConnection(host: nwHost, port: nwPort, using: parameters)
+        let queue = DispatchQueue(label: "ai.openclaw.osc.\(UUID().uuidString)")
+
+        return try await withCheckedThrowingContinuation { continuation in
+            let settled = OSAllocatedUnfairLock(initialState: false)
+
+            let timeoutWork = DispatchWorkItem {
+                let didClaim = settled.withLock { flag -> Bool in
+                    guard !flag else { return false }
+                    flag = true
+                    return true
+                }
+                guard didClaim else { return }
+                connection.cancel()
+                continuation.resume(throwing: OscHandlerError.sendFailed("Connection timed out after \(timeoutMs)ms"))
+            }
+            queue.asyncAfter(deadline: .now() + .milliseconds(timeoutMs), execute: timeoutWork)
+
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    let didClaim = settled.withLock { flag -> Bool in
+                        guard !flag else { return false }
+                        flag = true
+                        return true
+                    }
+                    guard didClaim else { return }
+                    timeoutWork.cancel()
+                    continuation.resume(returning: connection)
+                case let .failed(error):
+                    let didClaim = settled.withLock { flag -> Bool in
+                        guard !flag else { return false }
+                        flag = true
+                        return true
+                    }
+                    guard didClaim else { return }
+                    timeoutWork.cancel()
+                    connection.cancel()
+                    continuation.resume(throwing: error)
+                case .cancelled:
+                    let didClaim = settled.withLock { flag -> Bool in
+                        guard !flag else { return false }
+                        flag = true
+                        return true
+                    }
+                    guard didClaim else { return }
+                    timeoutWork.cancel()
+                    continuation.resume(throwing: OscHandlerError.sendFailed("Connection cancelled"))
+                default:
+                    break
+                }
+            }
+            connection.start(queue: queue)
+        }
+    }
+
+    private static func sendData(_ data: Data, on connection: NWConnection) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume(returning: ())
+                }
+            })
+        }
+    }
+
+    private static func receiveChunk(from connection: NWConnection, maxBytes: Int, timeoutMs: Int) async throws -> Data? {
+        try await withThrowingTaskGroup(of: Data?.self) { group in
+            group.addTask {
+                try await withCheckedThrowingContinuation { continuation in
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: maxBytes) { content, _, isComplete, error in
+                        if let error {
+                            continuation.resume(throwing: error)
+                        } else if let content, !content.isEmpty {
+                            continuation.resume(returning: content)
+                        } else if isComplete {
+                            continuation.resume(returning: nil)
+                        } else {
+                            continuation.resume(returning: nil)
+                        }
+                    }
+                }
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeoutMs) * 1_000_000)
+                throw OscHandlerError.sendFailed("Read timed out")
+            }
+
+            let first = try await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private static func readTcpReplies(
+        from connection: NWConnection,
+        framing: String,
+        replyTimeoutMs: Int,
+        maxReplies: Int,
+        replyIdleMs: Int
+    ) async throws -> [DecodedOscMessage] {
+        var results: [DecodedOscMessage] = []
+        var buffer = Data()
+
+        while results.count < maxReplies {
+            let timeout = results.isEmpty ? replyTimeoutMs : replyIdleMs
+
+            if framing == "slip" {
+                if let frame = extractSlipFrame(from: &buffer) {
+                    if let decoded = decodeOscPacket(frame) {
+                        results.append(decoded)
+                    }
+                    continue
+                }
+            } else if framing == "length" {
+                if let frame = extractLengthPrefixedFrame(from: &buffer) {
+                    if let decoded = decodeOscPacket(frame) {
+                        results.append(decoded)
+                    }
+                    continue
+                }
+            }
+
+            guard let chunk = try? await receiveChunk(from: connection, maxBytes: 4096, timeoutMs: timeout),
+                  !chunk.isEmpty
+            else {
+                break
+            }
+
+            if framing == "raw" {
+                if let decoded = decodeOscPacket(chunk) {
+                    results.append(decoded)
+                }
+            } else {
+                buffer.append(chunk)
+            }
+        }
+
+        return results
+    }
+
+    private static func extractSlipFrame(from buffer: inout Data) -> Data? {
+        var frame = Data()
+        var started = false
+        var idx = buffer.startIndex
+
+        while idx < buffer.endIndex {
+            let byte = buffer[idx]
+            idx = buffer.index(after: idx)
+
+            if byte == slipEnd {
+                if started && !frame.isEmpty {
+                    buffer.removeSubrange(buffer.startIndex ..< idx)
+                    return frame
+                }
+                started = true
+            } else if byte == slipEsc {
+                started = true
+                guard idx < buffer.endIndex else {
+                    // Wait for escaped byte to arrive
+                    return nil
+                }
+                let next = buffer[idx]
+                idx = buffer.index(after: idx)
+                if next == slipEscEnd {
+                    frame.append(slipEnd)
+                } else if next == slipEscEsc {
+                    frame.append(slipEsc)
+                } else {
+                    frame.append(next)
+                }
+            } else {
+                started = true
+                frame.append(byte)
+            }
+        }
+
+        return nil
+    }
+
+    private static func extractLengthPrefixedFrame(from buffer: inout Data) -> Data? {
+        guard buffer.count >= 4 else { return nil }
+        let len = buffer.prefix(4).withUnsafeBytes { raw -> Int in
+            let be = raw.loadUnaligned(as: UInt32.self)
+            return Int(UInt32(bigEndian: be))
+        }
+        guard len > 0, len <= 1_048_576 else {
+            buffer.removeAll()
+            return nil
+        }
+        guard buffer.count >= 4 + len else { return nil }
+        let body = Data(buffer.dropFirst(4).prefix(len))
+        buffer.removeFirst(4 + len)
+        return body
+    }
+
     // MARK: - Subnet Discovery
 
-    private func scanSubnets(
+    private static func scanSubnets(
         prefixes: [String],
         port: Int,
         timeoutMs: Int,
         probePing: Bool
-    ) async -> [[String: Any]] {
+    ) async -> [DiscoveredConsole] {
         let pingFrame: Data? = probePing
             ? frameTcpPacket(rawPacket: buildOscPacket(address: "/eos/ping", args: [.string("openclaw")]), framing: "slip")
             : nil
 
         let targets = prefixes.flatMap { prefix in
-            (1...254).map { "\(prefix).\($0)" }
+            (1 ... 254).map { "\(prefix).\($0)" }
         }
 
-        let maxConcurrent = 48
-        var found: [[String: Any]] = []
+        var results: [DiscoveredConsole] = []
+        let maxConcurrency = 48
 
-        await withTaskGroup(of: [String: Any]?.self) { group in
+        await withTaskGroup(of: DiscoveredConsole?.self) { group in
             var index = 0
-            for _ in 0..<min(maxConcurrent, targets.count) {
+            let initialCount = min(maxConcurrency, targets.count)
+
+            for _ in 0 ..< initialCount {
                 let ip = targets[index]
                 index += 1
                 group.addTask {
-                    await self.probeHost(ip: ip, port: port, timeoutMs: timeoutMs, pingFrame: pingFrame)
+                    await probeHost(ip: ip, port: port, timeoutMs: timeoutMs, pingFrame: pingFrame)
                 }
             }
 
             while let result = await group.next() {
-                if let consoleInfo = result {
-                    found.append(consoleInfo)
+                if let console = result {
+                    results.append(console)
                 }
                 if index < targets.count {
-                    let ip = targets[index]
+                    let nextIp = targets[index]
                     index += 1
                     group.addTask {
-                        await self.probeHost(ip: ip, port: port, timeoutMs: timeoutMs, pingFrame: pingFrame)
+                        await probeHost(ip: nextIp, port: port, timeoutMs: timeoutMs, pingFrame: pingFrame)
                     }
                 }
             }
         }
 
-        return found
+        return results
     }
 
-    private func probeHost(
+    private static func probeHost(
         ip: String,
         port: Int,
         timeoutMs: Int,
         pingFrame: Data?
-    ) async -> [String: Any]? {
+    ) async -> DiscoveredConsole? {
         let startNs = DispatchTime.now().uptimeNanoseconds
         do {
-            let conn = try await openTcpConnection(host: ip, port: port, timeoutMs: timeoutMs)
-            let pooled = PooledTcpConnection(connection: conn)
-            defer { pooled.close() }
+            let conn = try await openConnection(host: ip, port: port, useUdp: false, timeoutMs: timeoutMs)
+            defer { conn.cancel() }
 
-            let latencyMs = max(Int64((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000), 1)
-            var replyMsg: DecodedOscMessage? = nil
+            let endNs = DispatchTime.now().uptimeNanoseconds
+            let latencyMs = max(1, Int(Int64(bitPattern: endNs &- startNs) / 1_000_000))
 
-            if let ping = pingFrame {
-                try await sendData(ping, on: conn, timeoutMs: timeoutMs)
-                if let frame = try? await readSlipFrame(pooled: pooled, timeoutMs: timeoutMs) {
-                    replyMsg = decodeOscPacket(frame)
-                }
+            var replyMsg: DecodedOscMessage?
+            if let pingFrame {
+                try await sendData(pingFrame, on: conn)
+                let replies = try? await readTcpReplies(
+                    from: conn,
+                    framing: "slip",
+                    replyTimeoutMs: timeoutMs,
+                    maxReplies: 1,
+                    replyIdleMs: 50
+                )
+                replyMsg = replies?.first
             }
 
-            var entry: [String: Any] = [
-                "host": ip,
-                "port": port,
-                "latencyMs": latencyMs,
-                "oscVerified": replyMsg != nil
-            ]
-            if let reply = replyMsg {
-                entry["reply"] = reply.toDictionary()
-            }
-            return entry
+            return DiscoveredConsole(
+                host: ip,
+                port: port,
+                latencyMs: latencyMs,
+                oscVerified: replyMsg != nil,
+                reply: replyMsg
+            )
         } catch {
             return nil
         }
     }
 
-    private func detectLocalSubnets() -> [String] {
+    private static func detectLocalSubnets() -> [String] {
         var subnets: [String] = []
         var seen = Set<String>()
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
@@ -836,39 +884,64 @@ public actor OscSendHandler {
 
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
-            let flags = Int32(current.pointee.ifa_flags)
+            let interface = current.pointee
+            let flags = Int32(interface.ifa_flags)
             let isUp = (flags & IFF_UP) != 0
             let isLoopback = (flags & IFF_LOOPBACK) != 0
 
-            if isUp && !isLoopback, let addr = current.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+            if isUp && !isLoopback, let addr = interface.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
                 var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
-                    let ipString = String(cString: hostname)
-                    let parts = ipString.split(separator: ".")
-                    if parts.count == 4 {
-                        let prefix = "\(parts[0]).\(parts[1]).\(parts[2])"
-                        if !seen.contains(prefix) {
-                            seen.insert(prefix)
-                            subnets.append(prefix)
+                let res = getnameinfo(
+                    addr,
+                    socklen_t(addr.pointee.sa_len),
+                    &hostname,
+                    socklen_t(hostname.count),
+                    nil,
+                    0,
+                    NI_NUMERICHOST
+                )
+                if res == 0 {
+                    let ip = hostname.withUnsafeBytes { rawBuffer -> String in
+                        let bytes = rawBuffer.bindMemory(to: UInt8.self)
+                        let length = bytes.firstIndex(of: 0) ?? bytes.count
+                        return String(decoding: bytes.prefix(length), as: UTF8.self)
+                    }
+                    if isSiteLocalIPv4(ip) {
+                        let parts = ip.split(separator: ".")
+                        if parts.count == 4 {
+                            let prefix = "\(parts[0]).\(parts[1]).\(parts[2])"
+                            if seen.insert(prefix).inserted {
+                                subnets.append(prefix)
+                            }
                         }
                     }
                 }
             }
-            ptr = current.pointee.ifa_next
+            ptr = interface.ifa_next
         }
+
         return subnets
     }
 
-    // MARK: - OSC & SLIP Binary Encoding / Decoding
+    private static func isSiteLocalIPv4(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        if parts[0] == 10 { return true }
+        if parts[0] == 172 && (16 ... 31).contains(parts[1]) { return true }
+        if parts[0] == 192 && parts[1] == 168 { return true }
+        return false
+    }
 
-    public func frameTcpPacket(rawPacket: Data, framing: String) -> Data {
+    // MARK: - OSC 1.0 Binary Encoding / Decoding & SLIP Framing
+
+    private static func frameTcpPacket(rawPacket: Data, framing: String) -> Data {
         switch framing {
         case "slip":
             return slipEncode(rawPacket)
         case "length":
             var out = Data(capacity: 4 + rawPacket.count)
-            var lenBE = Int32(rawPacket.count).bigEndian
-            withUnsafeBytes(of: &lenBE) { out.append(contentsOf: $0) }
+            var bigLen = UInt32(rawPacket.count).bigEndian
+            withUnsafeBytes(of: &bigLen) { out.append(contentsOf: $0) }
             out.append(rawPacket)
             return out
         default:
@@ -876,45 +949,44 @@ public actor OscSendHandler {
         }
     }
 
-    public func slipEncode(_ data: Data) -> Data {
+    private static func slipEncode(_ data: Data) -> Data {
         var out = Data(capacity: data.count + 8)
-        out.append(Self.slipEnd)
-        for b in data {
-            switch b {
-            case Self.slipEnd:
-                out.append(Self.slipEsc)
-                out.append(Self.slipEscEnd)
-            case Self.slipEsc:
-                out.append(Self.slipEsc)
-                out.append(Self.slipEscEsc)
-            default:
-                out.append(b)
+        out.append(slipEnd)
+        for byte in data {
+            if byte == slipEnd {
+                out.append(slipEsc)
+                out.append(slipEscEnd)
+            } else if byte == slipEsc {
+                out.append(slipEsc)
+                out.append(slipEscEsc)
+            } else {
+                out.append(byte)
             }
         }
-        out.append(Self.slipEnd)
+        out.append(slipEnd)
         return out
     }
 
-    public func buildOscPacket(address: String, args: [OscArgValue]) -> Data {
+    private static func buildOscPacket(address: String, args: [OscValue]) -> Data {
         let addressBytes = oscString(address)
         var typeTag = ","
         var argBytes = Data()
 
         for arg in args {
             switch arg {
-            case .int(let v):
+            case let .int(v):
                 typeTag.append("i")
                 var be = v.bigEndian
                 withUnsafeBytes(of: &be) { argBytes.append(contentsOf: $0) }
-            case .float(let v):
+            case let .float(v):
                 typeTag.append("f")
                 var be = v.bitPattern.bigEndian
                 withUnsafeBytes(of: &be) { argBytes.append(contentsOf: $0) }
-            case .string(let s):
+            case let .string(v):
                 typeTag.append("s")
-                argBytes.append(oscString(s))
-            case .bool(let flag):
-                typeTag.append(flag ? "T" : "F")
+                argBytes.append(oscString(v))
+            case let .bool(v):
+                typeTag.append(v ? "T" : "F")
             case .null:
                 typeTag.append("N")
             }
@@ -927,39 +999,38 @@ public actor OscSendHandler {
         return packet
     }
 
-    public func decodeOscPacket(_ bytes: Data) -> DecodedOscMessage? {
-        guard let (address, afterAddress) = readOscString(bytes, start: 0), address.hasPrefix("/") else {
+    private static func decodeOscPacket(_ data: Data) -> DecodedOscMessage? {
+        guard let (address, afterAddress) = readOscString(data, start: 0), address.hasPrefix("/") else {
             return nil
         }
-        if afterAddress >= bytes.count {
+        if afterAddress >= data.count {
             return DecodedOscMessage(address: address, typeTags: ",", args: [])
         }
-
-        guard let (typeTags, argStart) = readOscString(bytes, start: afterAddress), typeTags.hasPrefix(",") else {
+        guard let (typeTags, argStart) = readOscString(data, start: afterAddress), typeTags.hasPrefix(",") else {
             return DecodedOscMessage(address: address, typeTags: ",", args: [])
         }
 
         var cursor = argStart
-        var args: [OscArgValue] = []
+        var args: [OscValue] = []
 
         for tag in typeTags.dropFirst() {
             switch tag {
             case "i":
-                guard cursor + 4 <= bytes.count else { break }
-                let val = bytes[cursor..<(cursor + 4)].withUnsafeBytes {
-                    Int32(bigEndian: $0.load(as: Int32.self))
+                guard cursor + 4 <= data.count else { break }
+                let val = data.subdata(in: cursor ..< (cursor + 4)).withUnsafeBytes { raw -> Int32 in
+                    Int32(bigEndian: raw.loadUnaligned(as: Int32.self))
                 }
                 args.append(.int(val))
                 cursor += 4
             case "f":
-                guard cursor + 4 <= bytes.count else { break }
-                let bits = bytes[cursor..<(cursor + 4)].withUnsafeBytes {
-                    UInt32(bigEndian: $0.load(as: UInt32.self))
+                guard cursor + 4 <= data.count else { break }
+                let bits = data.subdata(in: cursor ..< (cursor + 4)).withUnsafeBytes { raw -> UInt32 in
+                    UInt32(bigEndian: raw.loadUnaligned(as: UInt32.self))
                 }
                 args.append(.float(Float(bitPattern: bits)))
                 cursor += 4
             case "s":
-                guard let (str, nextCursor) = readOscString(bytes, start: cursor) else { break }
+                guard let (str, nextCursor) = readOscString(data, start: cursor) else { break }
                 args.append(.string(str))
                 cursor = nextCursor
             case "T":
@@ -976,21 +1047,8 @@ public actor OscSendHandler {
         return DecodedOscMessage(address: address, typeTags: typeTags, args: args)
     }
 
-    private func readOscString(_ bytes: Data, start: Int) -> (String, Int)? {
-        guard start >= 0 && start < bytes.count else { return nil }
-        var zeroIdx = start
-        while zeroIdx < bytes.count && bytes[zeroIdx] != 0 {
-            zeroIdx += 1
-        }
-        guard zeroIdx < bytes.count else { return nil }
-        guard let text = String(data: bytes[start..<zeroIdx], encoding: .utf8) else { return nil }
-        let rawLen = (zeroIdx - start) + 1
-        let pad = (4 - (rawLen % 4)) % 4
-        return (text, start + rawLen + pad)
-    }
-
-    private func oscString(_ s: String) -> Data {
-        var bytes = Data(s.utf8)
+    private static func oscString(_ str: String) -> Data {
+        var bytes = Data(str.utf8)
         bytes.append(0)
         let pad = (4 - (bytes.count % 4)) % 4
         if pad > 0 {
@@ -999,50 +1057,55 @@ public actor OscSendHandler {
         return bytes
     }
 
+    private static func readOscString(_ data: Data, start: Int) -> (String, Int)? {
+        guard start >= 0, start < data.count else { return nil }
+        var zeroIdx = start
+        while zeroIdx < data.count && data[zeroIdx] != 0 {
+            zeroIdx += 1
+        }
+        guard zeroIdx < data.count else { return nil }
+        let strData = data.subdata(in: start ..< zeroIdx)
+        guard let text = String(data: strData, encoding: .utf8) else { return nil }
+        let rawLen = (zeroIdx - start) + 1
+        let pad = (4 - (rawLen % 4)) % 4
+        return (text, start + rawLen + pad)
+    }
+
     // MARK: - JSON Parsing Helpers
 
-    private func parseJsonObject(_ raw: String?) -> [String: Any]? {
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty,
-              let data = raw.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
+    private static func parseJsonParamsObject(_ jsonStr: String?) -> [String: Any]? {
+        guard let jsonStr,
+              let data = jsonStr.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
             return nil
         }
         return obj
     }
 
-    private func serializeJsonObject(_ obj: [String: Any]) throws -> String {
-        let data = try JSONSerialization.data(withJSONObject: obj, options: [])
-        return String(data: data, encoding: .utf8) ?? "{\"ok\":true}"
+    private static func encodeJsonObject(_ obj: [String: Any]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+        return String(data: data, encoding: .utf8) ?? "{}"
     }
 
-    private func stringParam(_ dict: [String: Any], _ key: String) -> String? {
-        if let str = dict[key] as? String {
-            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
+    private static func stringParam(_ dict: [String: Any], _ key: String) -> String? {
+        guard let raw = dict[key] else { return nil }
+        let str = "\(raw)".trimmingCharacters(in: .whitespacesAndNewlines)
+        return str.isEmpty ? nil : str
+    }
+
+    private static func intParam(_ dict: [String: Any], _ key: String) -> Int? {
+        if let i = dict[key] as? Int { return i }
+        if let n = dict[key] as? NSNumber { return n.intValue }
+        if let s = dict[key] as? String { return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
     }
 
-    private func intParam(_ dict: [String: Any], _ key: String) -> Int? {
-        if let num = dict[key] as? NSNumber {
-            return num.intValue
-        }
-        if let str = dict[key] as? String {
-            return Int(str.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        return nil
-    }
-
-    private func boolParam(_ dict: [String: Any], _ key: String) -> Bool? {
-        if let flag = dict[key] as? Bool {
-            return flag
-        }
-        if let num = dict[key] as? NSNumber {
-            return num.boolValue
-        }
-        if let str = dict[key] as? String {
-            switch str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    private static func boolParam(_ dict: [String: Any], _ key: String) -> Bool? {
+        if let b = dict[key] as? Bool { return b }
+        if let n = dict[key] as? NSNumber { return n.boolValue }
+        if let s = dict[key] as? String {
+            switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "true", "1": return true
             case "false", "0": return false
             default: return nil
@@ -1051,21 +1114,26 @@ public actor OscSendHandler {
         return nil
     }
 
-    private func toOscArg(_ element: Any) -> OscArgValue? {
-        if let str = element as? String {
-            return .string(str)
-        }
-        if let num = element as? NSNumber {
-            // Check CFBooleanGetTypeID to distinguish Bool from Int/Float in Foundation JSONSerialization
-            if CFGetTypeID(num) == CFBooleanGetTypeID() {
-                return .bool(num.boolValue)
+    private static func parseOscArgs(_ array: [Any]?) -> [OscValue] {
+        guard let array else { return [] }
+        var values: [OscValue] = []
+        for item in array {
+            if let str = item as? String {
+                values.append(.string(str))
+            } else if let num = item as? NSNumber {
+                if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                    values.append(.bool(num.boolValue))
+                } else if String(cString: num.objCType) == "f" || String(cString: num.objCType) == "d" {
+                    values.append(.float(num.floatValue))
+                } else {
+                    values.append(.int(num.int32Value))
+                }
             }
-            let objCType = String(cString: num.objCType)
-            if objCType == "f" || objCType == "d" {
-                return .float(num.floatValue)
-            }
-            return .int(num.int32Value)
         }
-        return nil
+        return values
+    }
+
+    private static func clamp(_ value: Int, min minVal: Int, max maxVal: Int) -> Int {
+        Swift.max(minVal, Swift.min(maxVal, value))
     }
 }
