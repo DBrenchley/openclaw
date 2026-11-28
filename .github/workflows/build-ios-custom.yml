@@ -4,25 +4,29 @@ on:
   workflow_dispatch:
     inputs:
       bundle_id_suffix:
-        description: "Bundle ID suffix so custom app installs alongside official OpenClaw"
+        description: "Optional bundle ID suffix (keeps official OpenClaw app separate)"
         required: false
         default: "osc"
-        type: string
+  push:
+    branches:
+      - custom-ios-osc
+    paths:
+      - "apps/ios/**"
+      - "apps/shared/OpenClawKit/**"
+      - ".github/workflows/build-ios-custom.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: build-ios-custom-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
     name: Build Unsigned iOS IPA
     runs-on: macos-26
-    defaults:
-      run:
-        working-directory: apps/ios
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -32,10 +36,14 @@ jobs:
 
       - name: Select Xcode 26.4+ (Swift 6.3)
         run: |
-          for XCODE_APP in /Applications/Xcode_26.6.app /Applications/Xcode_26.5.app /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app /Applications/Xcode.app; do
-            if [ -d "$XCODE_APP" ]; then
-              echo "Selecting $XCODE_APP"
-              sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          for candidate in \
+            /Applications/Xcode_26.6.app \
+            /Applications/Xcode_26.5.app \
+            /Applications/Xcode_26.4.1.app \
+            /Applications/Xcode_26.4.app \
+            /Applications/Xcode.app; do
+            if [ -d "$candidate" ]; then
+              sudo xcode-select -s "$candidate/Contents/Developer"
               break
             fi
           done
@@ -47,44 +55,23 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install JavaScript dependencies (for Mermaid asset build)
-        working-directory: .
+      - name: Install JavaScript dependencies (for Mermaid preGenCommand)
         run: |
           corepack enable
           pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Install XcodeGen and Swift linters
+      - name: Install iOS build & lint tools
         run: |
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
-          brew list swiftformat >/dev/null 2>&1 || brew install swiftformat
-          brew list swiftlint >/dev/null 2>&1 || brew install swiftlint
+          brew install xcodegen swiftformat swiftlint
 
-      - name: Skip companion watchOS target in project.yml
+      - name: Prepare iOS build configs, WatchRTC stub & file lists
+        working-directory: apps/ios
         run: |
-          python3 -c '
-          with open("project.yml", "r", encoding="utf-8") as f:
-              lines = f.readlines()
-          out = []
-          for line in lines:
-              if line.strip() == "- target: OpenClawWatchApp":
-                  continue
-              out.append(line)
-          with open("project.yml", "w", encoding="utf-8") as f:
-              f.writelines(out)
-          '
-
-      - name: Generate Xcode project
-        run: |
-          if [ -f "project.yml" ]; then
-            xcodegen generate
-          fi
-
-      - name: Prepare iOS build configs and file lists
-        run: |
-          mkdir -p build
+          mkdir -p build Config
           if [ -f "../../scripts/ios-write-version-xcconfig.sh" ]; then
             bash ../../scripts/ios-write-version-xcconfig.sh
-          elif [ ! -f "build/Version.xcconfig" ]; then
+          fi
+          if [ ! -f "build/Version.xcconfig" ]; then
             cat > build/Version.xcconfig << 'EOF'
           OPENCLAW_MARKETING_VERSION = 1.0.0
           OPENCLAW_IOS_VERSION = 1.0.0
@@ -94,48 +81,103 @@ jobs:
           EOF
           fi
 
-          if [ -f "../../scripts/ios-generate-xcfilelists.sh" ]; then
-            bash ../../scripts/ios-generate-xcfilelists.sh
-          else
+          # Stub WatchRTC build.sh so OpenClawWatchApp embeds without Rust/Cargo
+          WATCH_RTC_SCRIPT="../shared/OpenClawWatchRTC/build.sh"
+          if [ -f "$WATCH_RTC_SCRIPT" ]; then
+            cat > "$WATCH_RTC_SCRIPT" << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          OUT_DIR="${2:-.}"
+          mkdir -p "$OUT_DIR"
+          TMP_C="$(mktemp /tmp/watchrtc_stub_XXXXXX.c)"
+          TMP_O="${TMP_C%.c}.o"
+          echo "void openclaw_watch_rtc_stub(void) {}" > "$TMP_C"
+          xcrun clang -c "$TMP_C" -o "$TMP_O"
+          ar rcs "$OUT_DIR/libopenclaw_watch_rtc.a" "$TMP_O"
+          rm -f "$TMP_C" "$TMP_O"
+          EOF
+            chmod +x "$WATCH_RTC_SCRIPT"
+          fi
+
+          if [ -f "../../scripts/ios-update-swift-sources.sh" ]; then
+            bash ../../scripts/ios-update-swift-sources.sh
+          fi
+          if [ ! -f "SwiftSources.input.xcfilelist" ]; then
             find Sources ShareExtension ActivityWidget WatchApp -name "*.swift" 2>/dev/null | sed 's|^|$(SRCROOT)/|' > SwiftSources.input.xcfilelist || true
-            if [ ! -s "SwiftSources.input.xcfilelist" ]; then
-              find Sources -name "*.swift" | sed 's|^|$(SRCROOT)/|' > SwiftSources.input.xcfilelist
-            fi
+          fi
+
+      - name: Generate Xcode project
+        working-directory: apps/ios
+        run: |
+          if [ -f "project.yml" ]; then
+            xcodegen generate
           fi
 
       - name: Build unsigned Release .app
+        working-directory: apps/ios
         env:
           BUNDLE_ID_SUFFIX: ${{ inputs.bundle_id_suffix || 'osc' }}
         run: |
-          CLEAN_SUFFIX=$(echo "${BUNDLE_ID_SUFFIX}" | tr -cd 'a-zA-Z0-9.-')
-          if [ -z "$CLEAN_SUFFIX" ]; then
-            CLEAN_SUFFIX="osc"
-          fi
-          CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${CLEAN_SUFFIX}"
-
           PROJECT_ARG=""
-          if [ -d "OpenClaw.xcodeproj" ]; then
-            PROJECT_ARG="-project OpenClaw.xcodeproj"
-          fi
-
-          xcodebuild $PROJECT_ARG             -scheme OpenClaw             -sdk iphoneos             -configuration Release             -derivedDataPath build/DerivedData             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID"             OPENCLAW_SHARE_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.share"             OPENCLAW_ACTIVITY_WIDGET_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.activity"             OPENCLAW_WATCH_APP_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.watch"             OPENCLAW_CODE_SIGN_IDENTITY=""             OPENCLAW_CODE_SIGN_STYLE="Manual"             OPENCLAW_DEVELOPMENT_TEAM=""             OPENCLAW_APP_PROFILE=""             OPENCLAW_SHARE_PROFILE=""             OPENCLAW_ACTIVITY_WIDGET_PROFILE=""             OPENCLAW_WATCH_APP_PROFILE=""             CODE_SIGN_IDENTITY=""             CODE_SIGNING_REQUIRED=NO             CODE_SIGNING_ALLOWED=NO             clean build
-
-      - name: Package .app into .ipa
-        run: |
-          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "Error: Could not find compiled .app bundle"
+          if ls *.xcworkspace 1> /dev/null 2>&1; then
+            WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
+            PROJECT_ARG="-workspace $WORKSPACE"
+          elif ls *.xcodeproj 1> /dev/null 2>&1; then
+            PROJECT=$(ls -d *.xcodeproj | head -n 1)
+            PROJECT_ARG="-project $PROJECT"
+          else
+            echo "No .xcworkspace or .xcodeproj found in apps/ios"
             exit 1
           fi
-          echo "Found app bundle at: $APP_PATH"
-          mkdir -p build/ipa/Payload
-          cp -R "$APP_PATH" build/ipa/Payload/
-          cd build/ipa
-          zip -qry ../OpenClaw-Custom-OSC.ipa Payload
 
-      - name: Upload IPA artifact
+          SCHEME=$(xcodebuild $PROJECT_ARG -list -json | python3 -c "import sys, json; data=json.load(sys.stdin); schemes=data.get('workspace', data.get('project', {})).get('schemes', []); print(next((s for s in schemes if s == 'OpenClaw'), schemes[0]))")
+          echo "Building scheme: $SCHEME"
+
+          BASE_BUNDLE="ai.openclawfoundation.app"
+          if [ -n "${BUNDLE_ID_SUFFIX}" ]; then
+            CUSTOM_BUNDLE="${BASE_BUNDLE}.${BUNDLE_ID_SUFFIX}"
+          else
+            CUSTOM_BUNDLE="${BASE_BUNDLE}"
+          fi
+
+          xcodebuild $PROJECT_ARG \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE" \
+            OPENCLAW_SHARE_BUNDLE_ID="${CUSTOM_BUNDLE}.share" \
+            OPENCLAW_ACTIVITY_WIDGET_BUNDLE_ID="${CUSTOM_BUNDLE}.activity" \
+            OPENCLAW_WATCH_APP_BUNDLE_ID="${CUSTOM_BUNDLE}.watchkitapp" \
+            OPENCLAW_APP_GROUP_ID="group.${CUSTOM_BUNDLE}" \
+            OPENCLAW_CODE_SIGN_IDENTITY="" \
+            OPENCLAW_CODE_SIGN_STYLE="Manual" \
+            OPENCLAW_DEVELOPMENT_TEAM="" \
+            OPENCLAW_APP_PROFILE="" \
+            OPENCLAW_SHARE_PROFILE="" \
+            OPENCLAW_ACTIVITY_WIDGET_PROFILE="" \
+            OPENCLAW_WATCH_APP_PROFILE="" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package .app into unsigned .ipa
+        run: |
+          APP_PATH=$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Compiled .app bundle not found!"
+            exit 1
+          fi
+          echo "Packaging $APP_PATH"
+          mkdir -p "$RUNNER_TEMP/ipa_stage/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa_stage/Payload/"
+          cd "$RUNNER_TEMP/ipa_stage"
+          zip -qr "$RUNNER_TEMP/OpenClaw-Custom-OSC.ipa" Payload
+
+      - name: Upload unsigned .ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: OpenClaw-Custom-OSC
-          path: apps/ios/build/OpenClaw-Custom-OSC.ipa
-          if-no-files-found: error
+          path: ${{ runner.temp }}/OpenClaw-Custom-OSC.ipa
+          retention-days: 30
