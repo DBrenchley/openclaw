@@ -49,23 +49,14 @@ jobs:
             brew install xcodegen
           fi
 
-      - name: Select Xcode 26.2 or 26.3 (Swift 6.2)
+            - name: Select Xcode 26.4 (Swift 6.3)
         run: |
           set -euo pipefail
 
-          selected=""
-          for app in \
-            /Applications/Xcode_26.3.app \
-            /Applications/Xcode_26.2.app
-          do
-            if [ -d "$app" ]; then
-              selected="$app"
-              break
-            fi
-          done
+          selected="/Applications/Xcode_26.4.app"
 
-          if [ -z "$selected" ]; then
-            echo "Xcode 26.2 or 26.3 is required."
+          if [ ! -d "$selected" ]; then
+            echo "Xcode 26.4 is not installed on this runner."
             ls -d /Applications/Xcode*.app 2>/dev/null || true
             exit 1
           fi
@@ -74,11 +65,10 @@ jobs:
           xcodebuild -version
           swift --version
 
-          swift --version | grep -Eq 'Swift version 6\.2([ .]|$)' || {
-            echo "Selected $selected, but Swift 6.2 was not found."
+          swift --version | grep -Eq 'Swift version 6\.3([ .]|$)' || {
+            echo "Selected $selected, but Swift 6.3 was not found."
             exit 1
           }
-
       - name: Patch Xcode SwiftUI toolbar APIs
         working-directory: apps/ios
         run: |
