@@ -49,21 +49,20 @@ jobs:
             brew install xcodegen
           fi
 
-      - name: Select Xcode 26.5 (Swift 6.3)
+      - name: Select Xcode 26.6
         run: |
-          set -euo pipefail
+         set -euo pipefail
+         selected="/Applications/Xcode_26.6.app"
 
-          selected="/Applications/Xcode_26.5.app"
+         if [ ! -d "$selected" ]; then
+           echo "Xcode 26.6 is not installed"
+           ls -d /Applications/Xcode*.app
+           exit 1
+         fi
 
-          if [ ! -d "$selected" ]; then
-            echo "Xcode 26.5 is not installed on this runner."
-            ls -d /Applications/Xcode*.app 2>/dev/null || true
-            exit 1
-          fi
-
-          sudo xcode-select -s "$selected/Contents/Developer"
-          xcodebuild -version
-          swift --version
+         sudo xcode-select -s "$selected/Contents/Developer"
+         xcodebuild -version
+         swift --version
 
           swift --version | grep -Eq 'Swift version 6\.3([ .]|$)' || {
             echo "Selected $selected, but Swift 6.3 was not found."
