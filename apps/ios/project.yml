@@ -69,6 +69,8 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: Sources
+        excludes:
+          - RootSidebarGatewayControl.swift
       - path: Resources/Licenses
         type: folder
         buildPhase: resources
