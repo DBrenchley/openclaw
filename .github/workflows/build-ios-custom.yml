@@ -49,19 +49,37 @@ jobs:
             brew install xcodegen
           fi
 
-      - name: Select Xcode 26.4+ (Swift 6.3)
+      - name: Select Xcode 26.2 or 26.3 (Swift 6.2)
         run: |
           set -euo pipefail
-          for app in /Applications/Xcode_26.6.app /Applications/Xcode_26.5.app /Applications/Xcode_26.4.1.app /Applications/Xcode_26.4.app; do
+
+          selected=""
+          for app in \
+            /Applications/Xcode_26.3.app \
+            /Applications/Xcode_26.2.app
+          do
             if [ -d "$app" ]; then
-              sudo xcode-select -s "$app/Contents/Developer"
+              selected="$app"
               break
             fi
           done
+
+          if [ -z "$selected" ]; then
+            echo "Xcode 26.2 or 26.3 is required."
+            ls -d /Applications/Xcode*.app 2>/dev/null || true
+            exit 1
+          fi
+
+          sudo xcode-select -s "$selected/Contents/Developer"
           xcodebuild -version
           swift --version
 
-      - name: Patch Xcode 26.6 SwiftUI toolbar APIs
+          swift --version | grep -Eq 'Swift version 6\.2([ .]|$)' || {
+            echo "Selected $selected, but Swift 6.2 was not found."
+            exit 1
+          }
+
+      - name: Patch Xcode SwiftUI toolbar APIs
         working-directory: apps/ios
         run: |
           set -euo pipefail
@@ -174,17 +192,22 @@ jobs:
           BUNDLE_ID_SUFFIX: ${{ inputs.bundle_id_suffix || 'osc' }}
           APP_DISPLAY_NAME: ${{ inputs.app_display_name || 'OpenClaw OSC' }}
         run: |
-          set -o pipefail
-          SAFE_SUFFIX=$(echo "${BUNDLE_ID_SUFFIX}" | tr -cd 'a-zA-Z0-9.-')
-          if [ -z "$SAFE_SUFFIX" ]; then SAFE_SUFFIX="osc"; fi
+          set -euo pipefail
+
+          SAFE_SUFFIX=$(printf '%s' "${BUNDLE_ID_SUFFIX}" | tr -cd 'a-zA-Z0-9.-')
+          if [ -z "$SAFE_SUFFIX" ]; then
+            SAFE_SUFFIX="osc"
+          fi
           CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
 
-          xcodebuild \
+          if xcodebuild \
             -project OpenClaw.xcodeproj \
             -scheme OpenClaw \
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build/DerivedData \
+            SWIFT_COMPILATION_MODE=wholemodule \
+            SWIFT_EMIT_MODULE=YES \
             SWIFT_OPTIMIZATION_LEVEL=-Onone \
             SWIFT_STRICT_CONCURRENCY=minimal \
             ENABLE_PREVIEWS=NO \
@@ -194,31 +217,60 @@ jobs:
             DEVELOPMENT_TEAM="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID" \
-            INFOPLIST_KEY_CFBundleDisplayName="${APP_DISPLAY_NAME}" \
-            build > build/xcodebuild.log 2>&1 || true
-
-          if grep -q "\*\* BUILD FAILED \*\*" build/xcodebuild.log; then
-            echo "================ FAILED SWIFT FRAMES ================"
-            grep -n -E "(\.swift:[0-9]+:[0-9]+: error:|fatal error:|^[1-9][0-9]*\.\s+While )" build/xcodebuild.log | head -n 40 || true
-            echo "====================================================="
-            exit 1
+            INFOPLIST_KEY_CFBundleDisplayName="$APP_DISPLAY_NAME" \
+            build > build/xcodebuild.log 2>&1
+          then
+            echo "xcodebuild succeeded"
+          else
+            status=$?
+            echo "xcodebuild failed with exit code $status"
+            grep -n -E '(\.swift:[0-9]+:[0-9]+: error:|fatal error:|While emitting IR|error:)' \
+              build/xcodebuild.log | head -n 100 || true
+            tail -n 120 build/xcodebuild.log || true
+            exit "$status"
           fi
+
+      - name: Upload Xcode build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenClaw-Custom-OSC-xcodebuild-log
+          path: apps/ios/build/xcodebuild.log
+          if-no-files-found: ignore
 
       - name: Package unsigned .ipa
         working-directory: apps/ios
         run: |
           set -euo pipefail
-          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+
+          APP_PATH=$(
+            find build/DerivedData/Build/Products/Release-iphoneos \
+              -maxdepth 1 \
+              -name "*.app" \
+              -print -quit
+          )
+
           if [ -z "$APP_PATH" ]; then
             echo "No .app bundle found in Release-iphoneos"
             exit 1
           fi
-          rm -rf build/ipa_staging OpenClaw-Custom-OSC.ipa
+
+          rm -rf \
+            build/ipa_staging \
+            build/OpenClaw-Custom-OSC.ipa \
+            build/OpenClaw-Custom-OSC-final.ipa
+
           mkdir -p build/ipa_staging/Payload
           cp -R "$APP_PATH" build/ipa_staging/Payload/
-          cd build/ipa_staging
-          zip -qry ../OpenClaw-Custom-OSC.ipa Payload
-          mv ../OpenClaw-Custom-OSC.ipa ../OpenClaw-Custom-OSC-final.ipa
+
+          (
+            cd build/ipa_staging
+            zip -qry ../OpenClaw-Custom-OSC.ipa Payload
+          )
+
+          mv \
+            build/OpenClaw-Custom-OSC.ipa \
+            build/OpenClaw-Custom-OSC-final.ipa
 
       - name: Upload unsigned .ipa artifact
         uses: actions/upload-artifact@v4
