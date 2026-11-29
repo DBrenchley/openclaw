@@ -196,7 +196,8 @@ jobs:
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build/DerivedData \
-            SWIFT_COMPILATION_MODE=wholemodule \
+            SWIFT_WHOLE_MODULE_OPTIMIZATION=NO \
+            SWIFT_COMPILATION_MODE=incremental \
             SWIFT_EMIT_MODULE=YES \
             SWIFT_OPTIMIZATION_LEVEL=-Onone \
             SWIFT_STRICT_CONCURRENCY=minimal \
