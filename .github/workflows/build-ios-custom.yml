@@ -196,6 +196,7 @@ jobs:
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build/DerivedData \
+            SWIFT_ENABLE_BATCH_MODE=NO \
             SWIFT_WHOLE_MODULE_OPTIMIZATION=NO \
             SWIFT_COMPILATION_MODE=incremental \
             SWIFT_EMIT_MODULE=YES \
