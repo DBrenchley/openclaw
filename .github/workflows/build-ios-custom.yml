@@ -189,7 +189,11 @@ jobs:
             SAFE_SUFFIX="osc"
           fi
           CUSTOM_BUNDLE_ID="ai.openclawfoundation.app.${SAFE_SUFFIX}"
-
+          OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID" \
+          OPENCLAW_SHARE_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.share" \
+          OPENCLAW_ACTIVITY_WIDGET_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.activity" \
+          INFOPLIST_KEY_CFBundleDisplayName="$APP_DISPLAY_NAME" \
+            
           if xcodebuild \
             -project OpenClaw.xcodeproj \
             -scheme OpenClaw \
