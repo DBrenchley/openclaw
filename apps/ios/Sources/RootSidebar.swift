@@ -541,11 +541,10 @@ struct RootSidebar: View {
         return VStack(spacing: 0) {
             self.separator
             HStack(spacing: 4) {
-                                // RootSidebarGatewayControl(fallbackName: self.gatewayName) {
-                //     self.selectSidebarDestination(.gateway)
-                // }
-                EmptyView()
-                .background(isGatewaySelected ? OpenClawSidebarPalette.selection : Color.clear, in: RoundedRectangle(
+                  RootSidebarGatewayControl(fallbackName: self.gatewayName) {
+                   self.selectSidebarDestination(.gateway)
+                  }
+                 .background(isGatewaySelected ? OpenClawSidebarPalette.selection : Color.clear, in: RoundedRectangle(
                     cornerRadius: OpenClawProMetric.controlRadius,
                     style: .continuous))
                 .accessibilityAddTraits(isGatewaySelected ? .isSelected : [])
