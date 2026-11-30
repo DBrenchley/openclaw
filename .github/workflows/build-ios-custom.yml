@@ -218,6 +218,8 @@ jobs:
             DEVELOPMENT_TEAM="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
             OPENCLAW_APP_BUNDLE_ID="$CUSTOM_BUNDLE_ID" \
+            OPENCLAW_SHARE_BUNDLE_ID="$SHARE_BUNDLE_ID" \
+            OPENCLAW_ACTIVITY_WIDGET_BUNDLE_ID="$ACTIVITY_WIDGET_BUNDLE_ID" \
             INFOPLIST_KEY_CFBundleDisplayName="$APP_DISPLAY_NAME" \
             build > build/xcodebuild.log 2>&1
           then
