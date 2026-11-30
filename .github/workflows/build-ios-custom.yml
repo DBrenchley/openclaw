@@ -193,6 +193,11 @@ jobs:
           OPENCLAW_SHARE_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.share" \
           OPENCLAW_ACTIVITY_WIDGET_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.activity" \
           INFOPLIST_KEY_CFBundleDisplayName="$APP_DISPLAY_NAME" \
+          SHARE_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.share"
+          ACTIVITY_WIDGET_BUNDLE_ID="${CUSTOM_BUNDLE_ID}.activitywidget"
+          echo "App bundle ID: $CUSTOM_BUNDLE_ID"
+          echo "Share extension bundle ID: $SHARE_BUNDLE_ID"
+          echo "Activity widget bundle ID: $ACTIVITY_WIDGET_BUNDLE_ID"
             
           if xcodebuild \
             -project OpenClaw.xcodeproj \
