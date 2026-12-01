@@ -3,7 +3,7 @@ import OpenClawKit
 import SwiftUI
 
 /// A projection of saved entries, not a second registry or connection owner.
-/* struct SidebarGatewayPresentation {
+  struct SidebarGatewayPresentation {
     let entries: [GatewaySettingsStore.GatewayRegistryEntry]
     let focusedID: String?
     let state: GatewayDisplayState
@@ -143,7 +143,7 @@ struct SidebarGatewayPicker: View {
         .contentShape(Rectangle())
     }
 }
- */
+ 
 struct RootSidebarGatewayControl: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(GatewayConnectionController.self) private var gatewayController
