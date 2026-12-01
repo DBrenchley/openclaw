@@ -3,7 +3,7 @@ import OpenClawKit
 import SwiftUI
 
 /// A projection of saved entries, not a second registry or connection owner.
-  struct SidebarGatewayPresentation {
+struct SidebarGatewayPresentation {
     let entries: [GatewaySettingsStore.GatewayRegistryEntry]
     let focusedID: String?
     let state: GatewayDisplayState
@@ -50,7 +50,7 @@ struct SidebarGatewayPicker: View {
     let presentation: SidebarGatewayPresentation
     let fallbackName: String
     let isSwitching: Bool
-    let selectGateway: @MainActor (String) -> Void
+    let selectGateway: (String) -> Void
     let openSettings: () -> Void
 
     var body: some View {
@@ -59,7 +59,7 @@ struct SidebarGatewayPicker: View {
                 Menu {
                     Picker(selection: Binding(
                         get: { self.presentation.focusedID ?? "" },
-                        set: self.selectGateway))
+                        set: { self.selectGateway($0) }))
                     {
                         // Keep the binding valid if a removed/transient route
                         // does not belong to any currently saved entry.
@@ -143,7 +143,7 @@ struct SidebarGatewayPicker: View {
         .contentShape(Rectangle())
     }
 }
- 
+
 struct RootSidebarGatewayControl: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(GatewayConnectionController.self) private var gatewayController
@@ -162,7 +162,7 @@ struct RootSidebarGatewayControl: View {
             fallbackName: self.fallbackName,
             isSwitching: self.appModel.isGatewayPickerRequestInFlight ||
                 self.gatewayController.hasPendingConnectionHandoff,
-            selectGateway: self.switchGateway,
+            selectGateway: { self.switchGateway($0) },
             openSettings: self.openSettings)
             .onAppear { self.refreshRegistry() }
             .onReceive(NotificationCenter.default.publisher(for: GatewaySettingsStore.gatewayRegistryDidChange)
