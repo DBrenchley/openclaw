@@ -12,3 +12,7 @@
 -dontwarn lombok.Generated
 -dontwarn org.slf4j.impl.StaticLoggerBinder
 -dontwarn sun.net.spi.nameservice.NameServiceDescriptor
+
+# SMBJ (SMB2/SMB3 dialect negotiators, crypto providers, and ASN.1/SPNEGO handlers)
+-keep class com.hierynomus.** { *; }
+-dontwarn com.hierynomus.**

@@ -83,8 +83,10 @@ import ai.openclaw.app.node.LocationHandler
 import ai.openclaw.app.node.MobileUiHandler
 import ai.openclaw.app.node.MotionHandler
 import ai.openclaw.app.node.NodeHostStatsReporter
+import ai.openclaw.app.node.EosShowfileHandler
 import ai.openclaw.app.node.NodePresenceAliveBeacon
 import ai.openclaw.app.node.NotificationsHandler
+import ai.openclaw.app.node.OscSendHandler
 import ai.openclaw.app.node.PhotosHandler
 import ai.openclaw.app.node.SmsHandler
 import ai.openclaw.app.node.SmsManager
@@ -341,7 +343,6 @@ internal fun selectGatewayDevicePairingCapabilities(
     canRemove = hasAdminScope && "device.pair.remove" in methods,
   )
 }
-
 internal fun operatorScopesAllowRead(scopes: Collection<String>): Boolean =
   scopes.any { scope ->
     scope == OperatorReadScope || scope == OperatorWriteScope || scope == OperatorAdminScope
@@ -498,7 +499,6 @@ internal class NotificationNodeEventOutbox(
   fun onConnected() {
     wakeDelivery.trySend(Unit)
   }
-
   suspend fun deliver() {
     while (true) {
       wakeDelivery.receive()
@@ -632,7 +632,6 @@ private val gatewayStatusDisplayTexts =
     gatewayTlsTimeoutText,
     gatewayTlsUnreachableText,
   ).associateBy(NativeText.Resource::source)
-
 internal fun gatewayConnectionStatusForDisplay(statusText: String): String {
   val status = statusText.trim()
   gatewayStatusDisplayTexts[status.ifEmpty { GATEWAY_STATUS_OFFLINE }]?.let { return it.resolveNativeText() }
@@ -1023,8 +1022,12 @@ class NodeRuntime internal constructor(
   private val mobileUiHandler = MobileUiHandler()
   private var lastMobileUiConnected = mobileUiHandler.isConnected.value
 
+  private val oscSendHandler = OscSendHandler(appContext)
+
   private val invokeDispatcher: InvokeDispatcher =
     InvokeDispatcher(
+      oscSendHandler = oscSendHandler,
+      eosShowfileHandler = EosShowfileHandler(appContext),
       cameraHandler =
         CameraHandler(
           appContext = appContext,
@@ -1149,7 +1152,6 @@ class NodeRuntime internal constructor(
   private val _pendingGatewayTrust = MutableStateFlow<GatewayTrustPrompt?>(null)
   val pendingGatewayTrust: StateFlow<GatewayTrustPrompt?> = _pendingGatewayTrust.asStateFlow()
   private val connectAttemptSeq = AtomicLong(0)
-
   /**
    * Builds the node-owned session key from stable device identity plus optional active agent.
    */
@@ -1419,7 +1421,6 @@ class NodeRuntime internal constructor(
   }
 
   private val gatewayStatusLock = Any()
-
   private val operatorSession: GatewaySession =
     GatewaySession(
       scope = scope,
@@ -1465,6 +1466,7 @@ class NodeRuntime internal constructor(
       onDisconnected = { message ->
         operatorAgentBootstrapJob?.cancel()
         operatorAgentBootstrapJob = null
+        oscSendHandler.closeAllConnections()
         if (wearRealtimeTalkControllerLazy.isInitialized()) wearRealtimeTalkController.abort()
         clearOperatorGatewayState(retirePendingCronRuns = false)
         chat.applyMainSessionKey(resolveMainSessionKey())
@@ -1502,6 +1504,7 @@ class NodeRuntime internal constructor(
     micCapture.onGatewayConnectionChanged(connected)
     wearProxyBridge()?.publishConnection(connected = connected, status = status, failure = failure())
   }
+
 
   private fun completeOperatorConnection() {
     updateStatus {
@@ -1575,7 +1578,6 @@ class NodeRuntime internal constructor(
       json = json,
     )
   }
-
   private data class SecondaryOperatorRuntime(
     val endpoint: GatewayEndpoint?,
     val session: GatewaySession,
@@ -1723,7 +1725,6 @@ class NodeRuntime internal constructor(
     sourceNodeId: String,
     request: WearMessage.Request,
   ): WearMessage.Response = wearProxyController.handle(request, sourceNodeId)
-
   private suspend fun requestWearGateway(
     method: String,
     params: JsonObject,
@@ -1855,7 +1856,6 @@ class NodeRuntime internal constructor(
       )
     }
   }
-
   private val nodeSession =
     GatewaySession(
       scope = scope,
@@ -1912,6 +1912,7 @@ class NodeRuntime internal constructor(
   private val networkMonitor = NetworkMonitor(appContext, ::retryGatewaySessionsAfterNetworkRestore)
 
   private fun retryGatewaySessionsAfterNetworkRestore() {
+    if (!_isForeground.value) return
     launchGatewayLifecycle {
       operatorSession.retryAfterNetworkRestore()
       nodeSession.retryAfterNetworkRestore()
@@ -1989,7 +1990,6 @@ class NodeRuntime internal constructor(
     synchronized(gatewayDataScopeLock) { chatSelectionSeq.incrementAndGet() }
     chatSessionDeletionListeners.values.forEach { listener -> listener(deletion) }
   }
-
   internal val chat: ChatController =
     when (mode) {
       NodeRuntimeMode.Live -> {
@@ -2366,7 +2366,6 @@ class NodeRuntime internal constructor(
     if (update != MainSessionUpdate.Prepare) chat.onGatewayConnected(mainSessionBinding(resolvedKey))
     return resolvedKey
   }
-
   private fun mainSessionBinding(sessionKey: String): MainSessionBinding =
     MainSessionBinding(
       key = sessionKey,
@@ -2652,7 +2651,6 @@ class NodeRuntime internal constructor(
       )
     }
   }
-
   fun refreshUsage() = launchGatewayRefresh { refreshUsageFromGateway() }
 
   fun refreshSkills() = launchGatewayRefresh { refreshSkillsFromGateway() }
@@ -2796,7 +2794,6 @@ class NodeRuntime internal constructor(
       mutateDevicePairingOnGateway(gatewayScope, mutation, expectedDeviceId)
     }
   }
-
   fun refreshExecApprovals() = launchGatewayRefresh { refreshExecApprovalsFromGateway() }
 
   fun resolveExecApproval(
@@ -3013,7 +3010,6 @@ class NodeRuntime internal constructor(
       _cronRunHistoryState.value = GatewayCronRunHistoryState.Loaded(id = request.id, runs = runs)
     }
   }
-
   init {
     if (mode == NodeRuntimeMode.Live) {
       if (initialForeground && prefs.voiceMicEnabled.value) {
@@ -3148,6 +3144,9 @@ class NodeRuntime internal constructor(
       voiceLifecycleEpoch.incrementAndGet()
     }
     if (value) {
+      preferredGatewayReconnectSuppressed = false
+      secondaryGatewayConnectionsEnabled = true
+      NodeForegroundService.resume(appContext, startNow = true)
       refreshNodePermissionSurface()
       refreshVoiceWakeCapabilitySurfaceIfChanged()
       reconnectPreferredGatewayOnForeground(waitForDiscovery = visibilityChanged)
@@ -3157,10 +3156,10 @@ class NodeRuntime internal constructor(
     } else {
       stopMessageSpeech()
       stopActiveVoiceSession()
-      publishNodePresenceAliveBeacon(NodePresenceAliveBeacon.Trigger.Background, throttleRecentSuccess = true)
+      disconnectGatewayLifecycle(retireRunState = false)
+      NodeForegroundService.stop(appContext)
     }
   }
-
   private fun startNodeHostStatsReporting() {
     nodeHostStatsJob?.cancel()
     nodeHostStatsJob = null
@@ -3268,7 +3267,6 @@ class NodeRuntime internal constructor(
   private fun requestBackgroundGatewayReconciliation() {
     backgroundGatewayReconciliations.trySend(Unit)
   }
-
   private suspend fun reconcileBackgroundGatewayFleet() =
     gatewaySwitchMutex.withLock {
       // Wait for auth replacement before planning; a notification during reset must not be lost.
@@ -3385,7 +3383,6 @@ class NodeRuntime internal constructor(
       finishGatewayConnectionOperation(intent, unlessHandedOff = true)
     }
   }
-
   private fun resolveGatewaySwitchEndpoint(stableId: String): GatewayEndpoint? {
     val entry =
       prefs.gatewayRegistry.entries.value
@@ -3495,6 +3492,7 @@ class NodeRuntime internal constructor(
   }
 
   private fun autoConnectIfNeeded() {
+    if (!_isForeground.value) return
     if (preferredGatewayReconnectSuppressed) return
     if (didAutoConnect) return
     if (gatewayConnectionDisplay.value.isConnected) return
@@ -4072,7 +4070,6 @@ class NodeRuntime internal constructor(
       setSpeakerEnabled(previousSpeakerEnabled)
     }
   }
-
   private suspend fun runNormalVoiceE2e(
     transcript: String,
     timeoutMs: Long,
@@ -4223,7 +4220,6 @@ class NodeRuntime internal constructor(
       }
     }
   }
-
   private fun stopManualVoiceSession() {
     if (_voiceCaptureMode.value != VoiceCaptureMode.ManualMic) return
     setVoiceCaptureMode(VoiceCaptureMode.Off)
@@ -4249,7 +4245,7 @@ class NodeRuntime internal constructor(
 
   private fun setExternalAudioCaptureActiveLocked(active: Boolean): VoiceWakeSuppressionUpdate {
     externalAudioCaptureActive.value = active
-    return createVoiceCaptureSuppressionUpdateLocked()
+    return createVoiceWakeSuppressionUpdateLocked()
   }
 
   internal fun setCameraAudioCaptureActive(active: Boolean): Boolean = setLocalMicActive(LocalMicOwner.Camera, active)
@@ -4299,12 +4295,12 @@ class NodeRuntime internal constructor(
   private fun reconcileVoiceWakeCaptureSuppression() {
     val suppressionUpdate =
       synchronized(voiceCaptureOwnershipLock) {
-        createVoiceCaptureSuppressionUpdateLocked()
+        createVoiceWakeSuppressionUpdateLocked()
       }
     applyVoiceWakeSuppression(suppressionUpdate)
   }
 
-  private fun createVoiceCaptureSuppressionUpdateLocked(): VoiceWakeSuppressionUpdate =
+  private fun createVoiceWakeSuppressionUpdateLocked(): VoiceWakeSuppressionUpdate =
     createVoiceWakeSuppressionUpdateLocked(
       reason = VoiceWakeSuppressionReason.VoiceCapture,
       suppressed = externalAudioCaptureActive.value || micCapture.micCooldown.value || talkMode.audioRetirement.pending || micCapture.audioRetirement.pending,
@@ -4321,6 +4317,7 @@ class NodeRuntime internal constructor(
       revision = voiceWakeSuppressionRevision,
     )
   }
+
 
   private fun applyVoiceWakeSuppression(update: VoiceWakeSuppressionUpdate?) {
     if (update == null) return
@@ -4363,7 +4360,6 @@ class NodeRuntime internal constructor(
           talkMode.activePushToTalkCaptureId == null
       }
     }
-
   fun refreshGatewayConnection(
     isCurrent: () -> Boolean = { true },
     manualTlsTrust: Boolean = false,
@@ -4488,7 +4484,6 @@ class NodeRuntime internal constructor(
       }
     return operation
   }
-
   private fun publishGatewayAdmission(
     operation: GatewayConnectionOperation,
     waitingForCleanup: Boolean,
@@ -4623,7 +4618,6 @@ class NodeRuntime internal constructor(
       }
       connectNodeSession(endpoint, auth, tls, connectionManager.buildNodeConnectOptions())
     }
-
   private fun operatorConnectOptions(
     auth: GatewayConnectAuth,
     storedOperatorEntry: DeviceAuthEntry?,
@@ -4860,7 +4854,6 @@ class NodeRuntime internal constructor(
       _pendingGatewayTrust.value = prompt
       true
     }
-
   private fun refreshGatewayControlPage(
     endpoint: GatewayEndpoint? = connectedEndpoint,
     operatorReady: Boolean = false,
@@ -4990,7 +4983,6 @@ class NodeRuntime internal constructor(
   }
 
   private fun currentGatewayTrustAttempt(prompt: GatewayTrustPrompt): Long? = acceptedConnectAttempt.value?.id?.takeIf { _pendingGatewayTrust.value === prompt && isCurrentConnectAttempt(it) }
-
   fun acceptGatewayTrustPrompt(
     prompt: GatewayTrustPrompt,
     manualFingerprint: String? = null,
@@ -5129,7 +5121,6 @@ class NodeRuntime internal constructor(
     operatorSession.disconnect()
     nodeSession.disconnect()
   }
-
   suspend fun forgetGateway(
     stableId: String,
     isCurrent: () -> Boolean = { true },
@@ -5263,7 +5254,6 @@ class NodeRuntime internal constructor(
       launch { nodeSession.disconnectAndJoin() }
     }
   }
-
   private fun prepareDisconnect(retireRunState: Boolean) {
     notificationOutbox.clear()
     synchronized(gatewayLifecycleIntentLock) {
@@ -5404,7 +5394,6 @@ class NodeRuntime internal constructor(
       }
     }
   }
-
   private fun chatAgentSessionSelectionOwner(agentId: String): ChatAgentSessionSelectionOwner =
     ChatAgentSessionSelectionOwner(
       gatewayStableId = connectedEndpoint?.stableId ?: prefs.gatewayRegistry.activeStableId.value,
@@ -5547,7 +5536,6 @@ class NodeRuntime internal constructor(
       refresh.start()
     }
   }
-
   private fun handleGatewayEvent(
     event: String,
     payloadJson: String?,
@@ -5695,7 +5683,6 @@ class NodeRuntime internal constructor(
       }
     if (applied) resumeVoiceWakeAfterGatewayWords(gatewayScope)
   }
-
   private fun currentVoiceWakeWordsRevision(): Long = synchronized(voiceWakeWordsLock) { voiceWakeWordsRevision }
 
   private fun applyAuthoritativeVoiceWakeWords(
@@ -5835,7 +5822,6 @@ class NodeRuntime internal constructor(
     } catch (_: Throwable) {
       null
     }
-
   private fun parseTalkSessionId(response: String): String {
     val root = json.parseToJsonElement(response).asObjectOrNull()
     val sessionId =
@@ -5954,7 +5940,6 @@ class NodeRuntime internal constructor(
       summary.publish(gatewayScope) { it.copy(refreshing = false) }
     }
   }
-
   private suspend fun refreshSessionCatalogFromGateway(agentId: String?) {
     val normalizedAgentId = agentId?.trim()?.takeIf(String::isNotEmpty)
     val requestSeq: Long
@@ -6068,7 +6053,6 @@ class NodeRuntime internal constructor(
       }
     }
   }
-
   private suspend fun loadMoreSessionCatalogFromGateway(catalogId: String) {
     sessionCatalogListMutex.withLock {
       val normalizedCatalogId = catalogId.trim()
@@ -6220,7 +6204,6 @@ class NodeRuntime internal constructor(
       stopMessageSpeech()
       selectionSequence
     }
-
   /** Publishes approval state only while the response's operator socket still owns the method catalog. */
   private inline fun publishGatewayApprovalData(
     gatewayScope: GatewayDataScope,
@@ -6534,7 +6517,6 @@ class NodeRuntime internal constructor(
     } catch (_: Throwable) {
       null
     }
-
   private suspend fun writeProfileAppearancePreference(
     gatewayScope: GatewayDataScope,
     lease: GatewaySession.RequestLease,
@@ -6789,7 +6771,6 @@ class NodeRuntime internal constructor(
       }
     }
   }
-
   private suspend fun refreshProviderModelsFromGateway(
     refresh: Boolean = false,
     statusOnly: Boolean = false,
@@ -6910,7 +6891,6 @@ class NodeRuntime internal constructor(
       _talkSetupReadiness.value = readiness
     }
   }
-
   private suspend fun refreshCronFromGateway() {
     val refreshGeneration = cronRefreshGuard.begin()
     val gatewayScope = captureGatewayDataScope() ?: return
@@ -7016,8 +6996,7 @@ class NodeRuntime internal constructor(
       }
     }
   }
-
-  private suspend fun loadCronRunHistoryFromGateway(request: CronJobDetailRequest) {
+private suspend fun loadCronRunHistoryFromGateway(request: CronJobDetailRequest) {
     val gatewayScope = captureGatewayDataScope() ?: return
     if (!operatorConnected) {
       cronRunHistoryRequestGuard.publishIfCurrent(request) {
@@ -9202,3 +9181,9 @@ private fun gatewayIdentifierDisplayName(value: String): String =
     .split(' ')
     .filter { it.isNotBlank() }
     .joinToString(" ") { token -> token.replaceFirstChar { it.uppercase() } }
+
+
+
+
+
+

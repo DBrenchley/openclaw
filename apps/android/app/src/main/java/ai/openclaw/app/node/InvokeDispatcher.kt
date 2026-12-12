@@ -18,6 +18,8 @@ import ai.openclaw.app.protocol.OpenClawTalkCommand
 
 /** Owns Android command bindings and their live advertised/invoke availability. */
 class InvokeDispatcher(
+  private val oscSendHandler: OscSendHandler? = null,
+  private val eosShowfileHandler: EosShowfileHandler? = null,
   cameraHandler: CameraHandler,
   locationHandler: LocationHandler,
   deviceHandler: DeviceHandler,
@@ -90,7 +92,13 @@ class InvokeDispatcher(
 
   // Keep protocol ordering stable. The same entries advertise and dispatch each bound handler.
   private val commands =
-    listOf(
+    listOfNotNull(
+      oscSendHandler?.let { Command("osc.send", it::handleOscSend) },
+      oscSendHandler?.let { Command("osc.sendBatch", it::handleOscSendBatch) },
+      oscSendHandler?.let { Command("osc.discover", it::handleOscDiscover) },
+      eosShowfileHandler?.let { Command("eos.listShows", it::handleListShows) },
+      eosShowfileHandler?.let { Command("eos.pullShow", it::handlePullShow) },
+      eosShowfileHandler?.let { Command("eos.pushShow", it::handlePushShow) },
       Command(OpenClawSystemCommand.Notify.rawValue, systemHandler::handleSystemNotify),
       Command(OpenClawTalkCommand.PttStart.rawValue, talkHandler::handlePttStart),
       Command(OpenClawTalkCommand.PttStop.rawValue, talkHandler::handlePttStop),
@@ -141,6 +149,8 @@ class InvokeDispatcher(
 
   fun buildCapabilities(): List<String> =
     buildList {
+      if (oscSendHandler != null) add("osc")
+      if (eosShowfileHandler != null) add("eos")
       add(OpenClawCapability.Device.rawValue)
       add(OpenClawCapability.Notifications.rawValue)
       add(OpenClawCapability.System.rawValue)

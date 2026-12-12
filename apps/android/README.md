@@ -1,8 +1,8 @@
-## OpenClaw Android App
+# OpenClaw Android App
 
 OpenClaw Android is the officially released Google Play app. It connects to an OpenClaw Gateway as a companion node for chat, voice, approvals, screen, and device-aware automation.
 
-### App features
+## App features
 
 - Pair with a Gateway using a QR code, setup code, or manual connection. Gateway credentials are stored encrypted.
 - Stream chat replies, choose models and reasoning effort, manage session permissions, and expand task progress. The draft has its own full-width row above one control row: **+**, model, and reasoning on the left; microphone and Talk/send on the right. Session permissions are inside the **+** menu, with the current access mode shown. The model name opens a compact searchable provider menu above the composer; the configured default is marked on its model row, without settings buttons in the picker. The top-right **Chat actions** menu includes **Context** with its live usage ring, which opens context usage, latest tokens, and the cost breakdown. Tap the microphone for dictation. While listening, a Stop icon replaces the microphone; tap it to finish listening. While starting or transcribing, a Close icon cancels that attempt. Long-press for voice messages or Talk, or use the Talk button beside the microphone when the draft is empty. The effort dial opens the live-preview slider and Fast mode. Both controls require Gateway write access; read-only connections cannot change them.
@@ -495,16 +495,16 @@ Hotspot script behavior:
 2. Connect by USB and accept the debugging trust prompt on phone.
 3. Verify ADB can see the device:
 
-```bash
-adb devices -l
-```
+   ```bash
+   adb devices -l
+   ```
 
 4. Install + launch debug build:
 
-```bash
-pnpm android:install
-pnpm android:run
-```
+   ```bash
+   pnpm android:install
+   pnpm android:run
+   ```
 
 If `adb devices -l` shows `unauthorized`, re-plug and accept the trust prompt again.
 
@@ -542,23 +542,23 @@ This app is native Kotlin + Jetpack Compose.
 
 1. Start the gateway (on your main machine):
 
-```bash
-pnpm openclaw gateway --port 18789 --verbose
-```
+   ```bash
+   pnpm openclaw gateway --port 18789 --verbose
+   ```
 
 2. In the Android app:
 
-- Follow the first-run connection screen, or open **Settings → Gateway** to change a saved connection.
-- Scan a QR code, paste a setup code, or enter the Gateway manually.
+   - Follow the first-run connection screen, or open **Settings → Gateway** to change a saved connection.
+   - Scan a QR code, paste a setup code, or enter the Gateway manually.
 
-Gateway credentials and setup codes are masked and accept paste. The app requests password input with autocorrection disabled; this does not guarantee how a keyboard stores or learns from input.
+   Gateway credentials and setup codes are masked and accept paste. The app requests password input with autocorrection disabled; this does not guarantee how a keyboard stores or learns from input.
 
 3. Approve pairing (on the gateway machine):
 
-```bash
-openclaw devices list
-openclaw devices approve <requestId>
-```
+   ```bash
+   openclaw devices list
+   openclaw devices approve <requestId>
+   ```
 
 More details: `docs/platforms/android.md`.
 
@@ -711,11 +711,11 @@ Pre-req checklist:
 5. No interactive system dialogs should be pending before test start.
 6. Local operator test client pairing is approved. If first run fails with `pairing required`, preview the latest pending request, approve the printed request ID, then rerun:
 
-```bash
-openclaw devices list
-openclaw devices approve --latest   # preview only; copy the requestId from output
-openclaw devices approve <requestId>
-```
+   ```bash
+   openclaw devices list
+   openclaw devices approve --latest   # preview only; copy the requestId from output
+   openclaw devices approve <requestId>
+   ```
 
 Run:
 

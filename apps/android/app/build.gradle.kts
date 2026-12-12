@@ -1,4 +1,6 @@
 import com.android.build.api.variant.FilterConfiguration.FilterType.ABI
+import com.android.build.api.variant.HasUnitTestBuilder
+import com.android.build.api.variant.impl.VariantOutputImpl
 import groovy.json.JsonSlurper
 import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.PathSensitivity
@@ -93,6 +95,7 @@ abstract class GenerateGatewayProtocol : Exec() {
 val dnsjavaInetAddressResolverService = "META-INF/services/java.net.spi.InetAddressResolverProvider"
 val openClawAndroidApplicationId = "ai.openclaw.app"
 val thirdPartyLicensesDir = rootProject.file("THIRD_PARTY_LICENSES")
+@Suppress("UNCHECKED_CAST")
 val openClawAndroidVersionDefaults = rootProject.extra["openClawAndroidVersionDefaults"] as Provider<Properties>
 
 fun requireOpenClawAndroidVersionProperty(name: String): String =
@@ -112,7 +115,7 @@ fun optionalOpenClawBuildProperty(name: String): String? =
     ?.takeIf { it.isNotEmpty() }
 
 val fullGitCommitPattern = Regex("^[a-f0-9]{40}$")
-val buildTimestampFormatter =
+val buildTimestampFormatter: DateTimeFormatter =
   DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
 val explicitOpenClawBuildCommit =
   optionalOpenClawBuildProperty("openclawBuildCommit")
@@ -185,6 +188,7 @@ plugins {
 
 val generateGatewayProtocol =
   tasks.register<GenerateGatewayProtocol>("generateGatewayProtocol") {
+    description = "Generates the gateway protocol definitions."
     val repositoryRoot = rootProject.projectDir.resolve("../..").canonicalFile
     val manifest = repositoryRoot.resolve("scripts/native-protocol-inputs.json")
     val protocolInputs = JsonSlurper().parse(manifest) as Map<*, *>
@@ -238,6 +242,7 @@ val cloudflareSodiumArchive =
 dependencies { add(cloudflareSodiumArchive.name, "nuget:libsodium:1.0.22@nupkg") }
 val extractCloudflareSodium =
   tasks.register<ExtractCloudflareSodium>("extractCloudflareSodium") {
+    description = "Extracts libsodium native libraries for Android architectures."
     archive.set(layout.file(cloudflareSodiumArchive.elements.map { it.single().asFile }))
     entries.set(
       mapOf(
@@ -279,6 +284,7 @@ val sodiumTestHost =
   }
 val extractCloudflareSodiumTest =
   tasks.register<ExtractCloudflareSodium>("extractCloudflareSodiumTest") {
+    description = "Extracts libsodium native libraries for JVM host test execution."
     archive.set(layout.file(cloudflareSodiumArchive.elements.map { it.single().asFile }))
     val (runtime, filename) = checkNotNull(sodiumTestHost) { "No pinned libsodium test library for this JVM host." }
     val upstreamFilename = if (filename == "sodium.dll") "libsodium.dll" else filename
@@ -287,6 +293,7 @@ val extractCloudflareSodiumTest =
   }
 val generateNativeI18n =
   tasks.register<GenerateNativeI18n>("generateNativeI18n") {
+    description = "Generates native i18n resources for Android."
     val repositoryRoot = rootProject.projectDir.resolve("../..").canonicalFile
     repositoryDirectory.set(repositoryRoot)
     sourceFiles.from(
@@ -479,6 +486,10 @@ android {
           "/META-INF/{AL2.0,LGPL2.1}",
           "/META-INF/*.version",
           "/META-INF/LICENSE*.txt",
+          "/META-INF/LICENSE.md",
+          "/META-INF/NOTICE.md",
+          "/META-INF/DEPENDENCIES",
+          "/META-INF/INDEX.LIST",
           "DebugProbesKt.bin",
           "kotlin-tooling-metadata.json",
           "org/bouncycastle/pqc/legacy/picnic/lowmcL1.bin.properties",
@@ -500,6 +511,10 @@ android {
 }
 
 androidComponents {
+  beforeVariants { variant ->
+    (variant as? HasUnitTestBuilder)?.enableUnitTest = true
+  }
+
   val adbExecutable = sdkComponents.adb
   onVariants { variant ->
     variant.outputs.forEach { output ->
@@ -599,6 +614,12 @@ dependencies {
   implementation(libs.media3.ui)
   implementation(libs.bcprov)
   implementation("${libs.jna.get()}@aar")
+  implementation("com.hierynomus:smbj:0.13.0") {
+    exclude(group = "org.bouncycastle", module = "bcprov-jdk18on")
+    exclude(group = "org.bouncycastle", module = "bcpkix-jdk18on")
+    exclude(group = "org.bouncycastle", module = "bcprov-jdk15on")
+    exclude(group = "org.bouncycastle", module = "bcpkix-jdk15on")
+  }
   implementation(libs.coil.compose)
   implementation(libs.coil.svg)
   implementation(libs.commonmark)
@@ -659,6 +680,7 @@ tasks.withType<Test>().configureEach {
 
 val validateOpenClawReleaseSigning =
   tasks.register("validateOpenClawReleaseSigning") {
+    description = "Validates Android release signing properties."
     val signingConfigured = hasAndroidReleaseSigning
     doLast {
       check(signingConfigured) {
@@ -671,6 +693,7 @@ val validateOpenClawReleaseSigning =
 
 val validateOpenClawReleaseBuildMetadata =
   tasks.register("validateOpenClawReleaseBuildMetadata") {
+    description = "Validates Android release build metadata commit and timestamp."
     val metadataProvided =
       explicitOpenClawBuildCommit != null && explicitOpenClawBuildTimestamp != null
     doLast {
@@ -683,6 +706,7 @@ val validateOpenClawReleaseBuildMetadata =
 
 val validateThirdPartyLicenseAssets =
   tasks.register("validateThirdPartyLicenseAssets") {
+    description = "Validates Android third-party license assets are .txt files."
     val licensesDir = thirdPartyLicensesDir
     val licensesPath = licensesDir.relativeTo(rootProject.projectDir).path
     inputs.dir(licensesDir)
@@ -708,6 +732,7 @@ val validateThirdPartyLicenseAssets =
 
 val generateMermaidAssets =
   tasks.register<Exec>("generateMermaidAssets") {
+    description = "Builds Mermaid assets using packages/mermaid-renderer."
     val repositoryRoot = rootProject.projectDir.resolve("../..").canonicalFile
     workingDir(repositoryRoot)
     val pnpmBin = if (System.getProperty("os.name").startsWith("Windows")) "pnpm.cmd" else "pnpm"
@@ -750,6 +775,7 @@ androidComponents {
 
     val stripTask =
       tasks.register(stripTaskName) {
+        description = "Strips the dnsjava ServiceLoader descriptor from merged Java resources."
         inputs.file(mergedJar)
         outputs.file(mergedJar)
 

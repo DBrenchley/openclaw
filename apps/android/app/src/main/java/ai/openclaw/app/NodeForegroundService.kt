@@ -111,8 +111,9 @@ class NodeForegroundService : Service() {
         }
       val displayStatus = gatewayConnectionStatusForDisplay(state.connection.statusText)
       val text =
-        (state.server?.let { nativeString("\$status · \$server", displayStatus, it) } ?: displayStatus) +
-          voiceNotificationSuffix(
+      (state.server?.let { nativeString("\$status · \$server", displayStatus, it) } ?: displayStatus) +
+
+        voiceNotificationSuffix(
             mode = state.mode,
             manualMicEnabled = capture.micEnabled,
             manualMicListening = capture.micListening,
@@ -169,10 +170,17 @@ class NodeForegroundService : Service() {
       stopSelfResult(startId)
       return START_NOT_STICKY
     }
-    // START_STICKY recreates the service in a fresh process and calls this with a null intent.
     observeRuntime(startId)
-    // Keep running; connection is managed by NodeRuntime (auto-reconnect + manual).
-    return START_STICKY
+    // Do not restart automatically after the task/process is closed.
+    return START_NOT_STICKY
+  }
+
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    notificationJob?.cancel()
+    (application as NodeApp).updateNodeServiceIntent(allowStart = false) {
+      stopSelf()
+    }
+    super.onTaskRemoved(rootIntent)
   }
 
   override fun onDestroy() {
