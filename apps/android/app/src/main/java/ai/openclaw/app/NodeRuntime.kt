@@ -1431,6 +1431,7 @@ class NodeRuntime internal constructor(
       onConnected = { hello ->
         recordConnectedGateway()
         _serverName.value = hello.serverName
+        if (_remoteAddress.value != hello.remoteAddress) chat.clearTokenUsageSnapshot()
         _remoteAddress.value = hello.remoteAddress
         _gatewayVersion.value = hello.serverVersion
         _gatewayUpdateAvailable.value = hello.updateAvailable
@@ -1766,6 +1767,7 @@ class NodeRuntime internal constructor(
     _gatewayControlPage.value = _gatewayControlPage.value?.copy(browserFocusAvailable = false)
     _operatorScopes.value = emptyList()
     chat.setReactionAccess(ChatReactionAccess())
+    chat.clearTokenUsageSnapshot()
     _devicePairingCapabilities.value = GatewayDevicePairingCapabilities()
     _gatewayAccentArgb.value = null
     _gatewaySourcePreviewConfig.value = null

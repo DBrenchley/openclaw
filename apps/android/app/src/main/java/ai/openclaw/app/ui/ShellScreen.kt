@@ -573,8 +573,9 @@ private fun OverviewScreen(
           LaunchedEffect(remoteAddress) {
             fetchTokenUsageFromSql(nodeToken = viewModel.activeGatewayToken(), gatewayHost = remoteAddress)?.let { fetchedTokenUsage = it }
           }
+          val matchingLiveTokenUsage = liveTokenUsage?.takeIf { it.gatewayHost != null && it.gatewayHost == remoteAddress }
           TokenUsagePromptChart(
-            usage = liveTokenUsage ?: fetchedTokenUsage,
+            usage = matchingLiveTokenUsage ?: fetchedTokenUsage,
             pendingRunCount = pendingRunCount,
             onPromptFinished = {
               viewModel.refreshUsage()

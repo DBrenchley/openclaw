@@ -48,6 +48,7 @@ internal data class TokenUsageSnapshot(
   val balanceUsd: Double = 0.0,
   val depositedUsd: Double = 0.0,
   val usedUsd: Double = 0.0,
+  val gatewayHost: String? = null,
 ) {
   val tokenBalance: Long
     get() = (tokensPurchased - tokensUsed).coerceAtLeast(0L)

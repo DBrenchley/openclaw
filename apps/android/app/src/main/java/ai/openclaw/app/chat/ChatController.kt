@@ -601,6 +601,7 @@ class ChatController internal constructor(
   private val latestRunTokenUsage = ConcurrentHashMap<String, Triple<Long, Long, Long>>()
   private val _tokenUsageSnapshot = MutableStateFlow<TokenUsageSnapshot?>(null)
   internal val tokenUsageSnapshot: StateFlow<TokenUsageSnapshot?> = _tokenUsageSnapshot.asStateFlow()
+  internal fun clearTokenUsageSnapshot() { _tokenUsageSnapshot.value = null }
   private val _pendingRunCount = MutableStateFlow(0)
   val pendingRunCount: StateFlow<Int> = _pendingRunCount.asStateFlow()
 
@@ -7140,7 +7141,7 @@ class ChatController internal constructor(
               applyLiveRunLifecycle(lifecycleRunId, sequence, terminal = true)
             }
           if (!accepted) return
-          latestRunTokenUsage.remove(lifecycleRunId)?.let { (inTok, outTok, cacheTok) -> if (inTok > 0L || outTok > 0L || cacheTok > 0L) { val sessId = "${_sessionKey.value}:$lifecycleRunId"; val mod = currentSelectedSession()?.model ?: "unknown"; scope.launch { recordTokenUsageToSql(sessionId = sessId, model = mod, tokensIn = inTok, tokensOut = outTok, tokensCached = cacheTok, nodeToken = nodeTokenProvider(), gatewayHost = gatewayHostProvider())?.let { _tokenUsageSnapshot.value = it } } } }
+          latestRunTokenUsage.remove(lifecycleRunId)?.let { (inTok, outTok, cacheTok) -> if (inTok > 0L || outTok > 0L || cacheTok > 0L) { val sessId = "${_sessionKey.value}:$lifecycleRunId"; val mod = currentSelectedSession()?.model ?: "unknown"; val reqHost = gatewayHostProvider(); val reqToken = nodeTokenProvider(); scope.launch { recordTokenUsageToSql(sessionId = sessId, model = mod, tokensIn = inTok, tokensOut = outTok, tokensCached = cacheTok, nodeToken = reqToken, gatewayHost = reqHost)?.let { snap -> if (gatewayHostProvider() == reqHost) _tokenUsageSnapshot.value = snap.copy(gatewayHost = reqHost) } } } }
           if (isLocallyOwnedRun(lifecycleRunId)) {
             clearPendingRun(lifecycleRunId)
           } else {
