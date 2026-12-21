@@ -1,5 +1,10 @@
 package ai.openclaw.app.ui.design
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+
 import ai.openclaw.app.uppercaseFirstGraphemeOrNull
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -654,7 +659,7 @@ internal fun ClawComponentShowcase(modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(text = "OpenClaw", style = ClawTheme.type.display, color = ClawTheme.colors.text)
+          Text(text = ldproAiWordmark(tealColor = ClawTheme.colors.accent, proColor = ClawTheme.colors.text), style = ClawTheme.type.display)
           Text(text = "Design system prototype", style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
         }
         ClawStatusPill(text = "Connected", status = ClawStatus.Success)
@@ -676,12 +681,12 @@ internal fun ClawComponentShowcase(modifier: Modifier = Modifier) {
         )
         ClawListItem(
           title = "Provider setup",
-          subtitle = "OpenClaw gateway",
+          subtitle = "LDproAI gateway",
           metadata = "8m",
         )
       }
 
-      ClawTextField(value = prompt, onValueChange = { prompt = it }, placeholder = "Ask OpenClaw anything", minLines = 3)
+      ClawTextField(value = prompt, onValueChange = { prompt = it }, placeholder = "Ask LDproAI anything", minLines = 3)
 
       Row(horizontalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
         ClawPrimaryButton(text = "Start Chat", onClick = {}, modifier = Modifier.weight(1f))
@@ -696,8 +701,10 @@ internal fun ClawComponentShowcase(modifier: Modifier = Modifier) {
 
       ClawEmptyState(
         title = "Nothing needs your attention",
-        body = "OpenClaw will surface approvals, failed jobs, and channel issues here.",
+        body = "LDproAI will surface approvals, failed jobs, and channel issues here.",
       )
     }
   }
 }
+
+internal fun ldproAiWordmark(tealColor: Color, proColor: Color): AnnotatedString = buildAnnotatedString { withStyle(SpanStyle(color = tealColor)) { append("LD") }; withStyle(SpanStyle(color = proColor)) { append("pro") }; withStyle(SpanStyle(color = tealColor)) { append("AI") } }

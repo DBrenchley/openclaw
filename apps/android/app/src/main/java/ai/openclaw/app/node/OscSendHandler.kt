@@ -1,5 +1,6 @@
 package ai.openclaw.app.node
 
+import ai.openclaw.app.gateway.InvokeResult
 import ai.openclaw.app.gateway.GatewaySession
 import android.content.Context
 import android.util.Log
@@ -56,7 +57,7 @@ class OscSendHandler(
   private val tcpPoolMutex = Mutex()
   private val tcpPool = mutableMapOf<String, PooledTcpConnection>()
 
-  suspend fun handleOscSend(paramsJson: String?): GatewaySession.InvokeResult {
+  suspend fun handleOscSend(paramsJson: String?): InvokeResult {
     return try {
       val params = parseJsonParamsObject(paramsJson)
         ?: return nodeInvokeError("INVALID_REQUEST", "osc.send requires a JSON object")
@@ -138,14 +139,14 @@ class OscSendHandler(
         }
       }
 
-      GatewaySession.InvokeResult.ok(responseJson.toString())
+      InvokeResult.ok(responseJson.toString())
     } catch (e: Exception) {
       Log.e(TAG, "osc.send failed", e)
       nodeInvokeError("OSC_SEND_FAILED", e.message ?: "osc.send failed")
     }
   }
 
-  suspend fun handleOscSendBatch(paramsJson: String?): GatewaySession.InvokeResult {
+  suspend fun handleOscSendBatch(paramsJson: String?): InvokeResult {
     return try {
       val params = parseJsonParamsObject(paramsJson)
         ?: return nodeInvokeError("INVALID_REQUEST", "osc.sendBatch requires a JSON object")
@@ -318,14 +319,14 @@ class OscSendHandler(
         put("avgPingMs", stats.avgPingMs)
       }
 
-      GatewaySession.InvokeResult.ok(responseJson.toString())
+      InvokeResult.ok(responseJson.toString())
     } catch (e: Exception) {
       Log.e(TAG, "osc.sendBatch failed", e)
       nodeInvokeError("OSC_SEND_BATCH_FAILED", e.message ?: "osc.sendBatch failed")
     }
   }
 
-  suspend fun handleOscDiscover(paramsJson: String?): GatewaySession.InvokeResult {
+  suspend fun handleOscDiscover(paramsJson: String?): InvokeResult {
     return try {
       val params = if (paramsJson.isNullOrBlank()) {
         JsonObject(emptyMap())
@@ -380,7 +381,7 @@ class OscSendHandler(
         )
       }
 
-      GatewaySession.InvokeResult.ok(result.toString())
+      InvokeResult.ok(result.toString())
     } catch (e: Exception) {
       Log.e(TAG, "osc.discover failed", e)
       nodeInvokeError("OSC_DISCOVER_FAILED", e.message ?: "osc.discover failed")

@@ -1,5 +1,11 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.ui.chat.TokenUsagePromptChart
+import ai.openclaw.app.ui.chat.TokenUsageSnapshot
+import ai.openclaw.app.ui.chat.fetchTokenUsageFromSql
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
 import ai.openclaw.app.BuildConfig
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayChannelsSummary
@@ -36,6 +42,7 @@ import ai.openclaw.app.ui.design.ClawSeparatedColumn
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.OpenClawMascot
+import ai.openclaw.app.ui.design.ldproAiWordmark
 import ai.openclaw.app.ui.design.agentAvatarSource
 import ai.openclaw.app.ui.design.statusColors
 import androidx.activity.compose.BackHandler
@@ -559,6 +566,23 @@ private fun OverviewScreen(
             )
           }
         }
+        item {
+          val remoteAddress by viewModel.remoteAddress.collectAsState()
+          val liveTokenUsage by viewModel.tokenUsageSnapshot.collectAsState()
+          var fetchedTokenUsage by remember(remoteAddress) { mutableStateOf(TokenUsageSnapshot()) }
+          LaunchedEffect(remoteAddress) {
+            fetchTokenUsageFromSql(nodeToken = viewModel.activeGatewayToken(), gatewayHost = remoteAddress)?.let { fetchedTokenUsage = it }
+          }
+          TokenUsagePromptChart(
+            usage = liveTokenUsage ?: fetchedTokenUsage,
+            pendingRunCount = pendingRunCount,
+            onPromptFinished = {
+              viewModel.refreshUsage()
+              fetchTokenUsageFromSql(nodeToken = viewModel.activeGatewayToken(), gatewayHost = remoteAddress)?.let { fetchedTokenUsage = it }
+            },
+          )
+        }
+
 
         item {
           TalkEntryPanel(onOpenVoice = { onSelectTab(Tab.Chat) }, onOpenVoiceSettings = { onOpenSettingsRoute(SettingsRoute.Voice) })
@@ -570,7 +594,7 @@ private fun OverviewScreen(
           item {
             ClawEmptyState(
               title = nativeString("No recent threads"),
-              body = nativeString("Start a chat and your active OpenClaw conversations will appear here."),
+              body = nativeString("Start a chat and your active LDproAI conversations will appear here."),
               action = { ClawSecondaryButton(text = nativeString("Start Chat"), onClick = { onSelectTab(Tab.Chat) }) },
             )
           }
@@ -623,9 +647,8 @@ private fun OverviewHeader(
     }
     OpenClawMascot(modifier = Modifier.size(25.dp))
     Text(
-      text = nativeString("OpenClaw"),
+      text = ldproAiWordmark(tealColor = ClawTheme.colors.accent, proColor = ClawTheme.colors.text),
       style = ClawTheme.type.title,
-      color = ClawTheme.colors.text,
       modifier = Modifier.weight(1f),
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
@@ -917,52 +940,6 @@ internal fun overviewMetricCardSpecs(
       tab = Tab.Settings,
       settingsRoute = SettingsRoute.Gateway,
     ),
-    OverviewMetricCardSpec(
-      title = nativeString("Nodes"),
-      value = null,
-      subtitle =
-        when {
-          nodesDevicesSummary.hasNodeCapabilityApprovalPending() -> nativeString("Review node access")
-          nodeCount == 0 && (nodesDevicesSummary.pendingDevices.isNotEmpty() || nodesDevicesSummary.pairedDevices.isNotEmpty()) -> nodesDevicesSummaryText(nodesDevicesSummary)
-          nodeCount == 0 -> nativeString("None paired")
-          onlineNodes == nodeCount -> nativeString("\$onlineNodes online", onlineNodes)
-          else -> nativeString("\$onlineNodes of \$nodeCount online", onlineNodes, nodeCount)
-        },
-      icon = SettingsRoute.NodesDevices.icon,
-      status =
-        when {
-          nodesDevicesSummary.pendingDevices.isNotEmpty() || nodesDevicesSummary.hasNodeCapabilityApprovalPending() -> ClawStatus.Warning
-          onlineNodes > 0 -> ClawStatus.Success
-          else -> ClawStatus.Neutral
-        },
-      tab = Tab.Settings,
-      settingsRoute = SettingsRoute.NodesDevices,
-    ),
-    OverviewMetricCardSpec(
-      title = nativeString("Approvals"),
-      value = pendingApprovals.toString(),
-      subtitle = approvalsSummary(pendingApprovals),
-      icon = SettingsRoute.Approvals.icon,
-      status = if (pendingApprovals > 0) ClawStatus.Warning else ClawStatus.Neutral,
-      tab = Tab.Settings,
-      settingsRoute = SettingsRoute.Approvals,
-    ),
-    OverviewMetricCardSpec(
-      title = nativeString("Threads"),
-      value = sessionCount.toString(),
-      subtitle = if (sessionCount == 0) nativeString("No recent threads") else nativeString("Recent conversations"),
-      icon = SidebarDestination.Threads.icon,
-      status = if (sessionCount > 0) ClawStatus.Success else ClawStatus.Neutral,
-      tab = Tab.Sessions,
-    ),
-    OverviewMetricCardSpec(
-      title = nativeString("Files"),
-      value = if (isConnected) nativeString("Browse") else nativeString("Offline"),
-      subtitle = nativeString("Agent workspace files"),
-      icon = Icons.Outlined.Folder,
-      status = if (isConnected) ClawStatus.Success else ClawStatus.Neutral,
-      tab = Tab.Files,
-    ),
   )
 }
 
@@ -971,7 +948,7 @@ internal fun overviewAgentName(
   defaultAgentId: String?,
 ): String {
   val agent = overviewAgent(agents = agents, defaultAgentId = defaultAgentId)
-  return agent?.name?.takeIf { it.isNotBlank() } ?: agent?.id?.takeIf { it.isNotBlank() } ?: nativeString("OpenClaw")
+  return agent?.name?.takeIf { it.isNotBlank() } ?: agent?.id?.takeIf { it.isNotBlank() } ?: nativeString("LDproAI")
 }
 
 internal fun overviewAgentBadgeText(
@@ -985,7 +962,7 @@ internal fun overviewAgentBadgeText(
     ?.takeIf { it.isNotEmpty() }
     ?.let { return it }
   if (agent == null) return "OC"
-  val source = agent.name?.takeIf { it.isNotBlank() } ?: agent.id.takeIf { it.isNotBlank() } ?: nativeString("OpenClaw")
+  val source = agent.name?.takeIf { it.isNotBlank() } ?: agent.id.takeIf { it.isNotBlank() } ?: nativeString("LDproAI")
   return agentInitials(source)
 }
 
@@ -1048,7 +1025,7 @@ internal fun sessionSourceLabel(
     } else {
       normalized
     }
-  if (!scopedKey.contains(':') && !scopedKey.contains('#')) return nativeString("OpenClaw")
+  if (!scopedKey.contains(':') && !scopedKey.contains('#')) return nativeString("LDproAI")
   val source = scopedKey.substringBefore(':').substringBefore('#').lowercase()
   val channelLabel =
     channelsSummary
@@ -1058,7 +1035,7 @@ internal fun sessionSourceLabel(
       }?.label
       ?.takeIf { it.isNotBlank() }
   if (channelLabel != null) return channelLabel
-  return nativeString(sessionSourceLabels[source] ?: "OpenClaw")
+  return nativeString(sessionSourceLabels[source] ?: "LDproAI")
 }
 
 internal data class HomeAttentionRow(
@@ -1350,7 +1327,7 @@ private fun SettingsShellScreen(
       }
       item {
         SettingsListRow(
-          title = verbatimText(displayName.ifBlank { "OpenClaw" }),
+          title = verbatimText(displayName.ifBlank { "LDproAI" }),
           value = nativeText("Device name and identity"),
           icon = SettingsRoute.Profile.icon,
           actionDescription = nativeString("Open profile"),
@@ -1402,7 +1379,7 @@ private fun SettingsShellScreen(
       item {
         Text(
           modifier = Modifier.fillMaxWidth().padding(top = ClawTheme.spacing.lg),
-          text = nativeString("OpenClaw \${BuildConfig.VERSION_NAME} (\${BuildConfig.VERSION_CODE})", BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+          text = nativeString("LDproAI \${BuildConfig.VERSION_NAME} (\${BuildConfig.VERSION_CODE})", BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
           style = ClawTheme.type.caption,
           color = ClawTheme.colors.textMuted,
           textAlign = TextAlign.Center,

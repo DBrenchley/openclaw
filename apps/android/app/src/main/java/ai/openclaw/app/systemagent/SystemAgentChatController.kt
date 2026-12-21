@@ -86,7 +86,7 @@ data class SystemAgentChatState(
 private fun newSystemAgentSessionId(): String = "android-settings-openclaw-${UUID.randomUUID()}"
 
 /**
- * Keeps the settings-only OpenClaw conversation outside ordinary chat/session state.
+ * Keeps the settings-only LDproAI conversation outside ordinary chat/session state.
  * Every request captures a physical Gateway lease, so it cannot retarget a replacement connection.
  */
 internal class SystemAgentChatController(
@@ -293,7 +293,7 @@ internal class SystemAgentChatController(
               ?.message
               ?.trim()
               ?.takeIf(String::isNotEmpty)
-              ?: nativeString("OpenClaw request failed.")
+              ?: nativeString("LDproAI request failed.")
           commitRequestState(requestGeneration, lease) { it.copy(sending = false, errorText = message) }
         }
       }
@@ -388,4 +388,4 @@ private fun SystemAgentGatewayAccess.toChatAccess(): SystemAgentChatAccess =
     else -> SystemAgentChatAccess.Ready
   }
 
-private fun routeChangedMessage(): String = nativeString("The Gateway connection changed. Restart OpenClaw to reconnect.")
+private fun routeChangedMessage(): String = nativeString("The Gateway connection changed. Restart LDproAI to reconnect.")

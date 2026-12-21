@@ -710,6 +710,7 @@ class MainViewModel internal constructor(
   val chatSessionBranchesLoading: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionBranchesLoading }
   val chatSessionBranchSwitching: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.sessionBranchSwitching }
   val pendingRunCount: StateFlow<Int> = runtimeState(initial = 0) { it.chat.pendingRunCount }
+  internal val tokenUsageSnapshot: StateFlow<ai.openclaw.app.ui.chat.TokenUsageSnapshot?> = runtimeState(initial = null) { it.chat.tokenUsageSnapshot }
   internal val chatSelectedActiveRunPresentation: StateFlow<ChatActiveRunPresentation> =
     runtimeState(initial = ChatActiveRunPresentation()) { it.chat.selectedActiveRunPresentation }
   val chatCommands: StateFlow<List<ChatCommandEntry>> = runtimeState(initial = emptyList<ChatCommandEntry>()) { it.chat.commands }
@@ -1487,6 +1488,7 @@ class MainViewModel internal constructor(
 
   fun deleteCronJob(id: String): Unit = ensureRuntime().deleteCronJob(id)
 
+  internal fun activeGatewayToken(): String? = ensureRuntime().activeGatewayToken()
   fun refreshUsage(): Unit = ensureRuntime().refreshUsage()
 
   fun refreshSkills(): Unit = ensureRuntime().refreshSkills()

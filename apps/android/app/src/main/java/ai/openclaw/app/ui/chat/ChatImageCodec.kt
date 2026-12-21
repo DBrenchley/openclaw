@@ -43,19 +43,20 @@ internal fun loadPickedMediaOrDocumentAttachment(
   resolver: ContentResolver,
   uri: Uri,
 ): PendingAttachment {
-  val mimeType = normalizeSharedAttachmentMimeType(resolver.getType(uri))
-  val kind = sharedAttachmentKindForMimeType(mimeType) ?: throw IllegalStateException("unsupported attachment")
-  return loadSharedAttachment(resolver, SharedAttachment(uri = uri, kind = kind, mimeType = requireNotNull(mimeType)))
+  val mimeType = normalizeSharedAttachmentMimeType(resolver.getType(uri)) ?: "application/octet-stream"
+  val kind = sharedAttachmentKindForMimeType(mimeType) ?: SharedAttachmentKind.Document
+  return loadSharedAttachment(resolver, SharedAttachment(uri = uri, kind = kind, mimeType = mimeType), allowAnyDocument = true)
 }
 
 /** Revalidates provider MIME metadata while the sender grant is live, then loads bounded bytes. */
 internal fun loadSharedAttachment(
   resolver: ContentResolver,
   attachment: SharedAttachment,
+  allowAnyDocument: Boolean = false,
 ): PendingAttachment {
   val providerMimeType = normalizeSharedAttachmentMimeType(resolver.getType(attachment.uri))
   val mimeType = providerMimeType ?: attachment.mimeType
-  val kind = sharedAttachmentKindForMimeType(mimeType) ?: throw IllegalStateException("unsupported attachment")
+  val kind = sharedAttachmentKindForMimeType(mimeType) ?: if (allowAnyDocument) SharedAttachmentKind.Document else throw IllegalStateException("unsupported attachment")
   if (providerMimeType != null && (kind != attachment.kind || mimeType != attachment.mimeType)) {
     throw IllegalStateException("attachment type changed")
   }

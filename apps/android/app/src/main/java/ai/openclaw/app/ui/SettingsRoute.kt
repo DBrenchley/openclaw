@@ -28,9 +28,9 @@ internal enum class SettingsRoute(
   ProvidersModels(nativeText("Providers & Models"), ClawIcons.Providers, SettingsCategory.Configuration),
   Approvals(nativeText("Approvals"), ClawIcons.Approvals, SettingsCategory.Configuration),
   CronJobs(nativeText("Automations"), ClawIcons.Automations, SettingsCategory.Workspace),
-  Usage(nativeText("Usage"), ClawIcons.Usage, SettingsCategory.Workspace),
+  Usage(nativeText("Usage"), ClawIcons.Usage, SettingsCategory.Configuration),
   Skills(nativeText("Skills"), ClawIcons.Skills, SettingsCategory.Workspace),
-  SystemAgent(nativeText("OpenClaw"), ClawIcons.OpenClaw, null),
+  SystemAgent(nativeText("LDproAI"), ClawIcons.OpenClaw, null),
   NodesDevices(nativeText("Nodes & Devices"), ClawIcons.Devices, SettingsCategory.Connection),
   Channels(nativeText("Channels"), ClawIcons.Channels, SettingsCategory.Connection),
   Dreaming(nativeText("Dreaming"), ClawIcons.Memory, SettingsCategory.Workspace),
@@ -45,5 +45,5 @@ internal enum class SettingsRoute(
   Licenses(nativeText("Licenses"), ClawIcons.Licenses, SettingsCategory.System),
   ;
 
-  fun isAvailable(desktopObserveAvailable: Boolean): Boolean = this != Desktop || desktopObserveAvailable
+  fun isAvailable(desktopObserveAvailable: Boolean): Boolean = when (this) { Home, Gateway, NodesDevices, Voice, PhoneCapabilities, Appearance, ProvidersModels, Usage, Health, About, Licenses -> true; else -> false }
 }

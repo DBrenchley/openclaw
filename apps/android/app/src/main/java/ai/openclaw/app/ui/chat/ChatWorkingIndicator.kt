@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.PathParser
@@ -34,7 +35,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.roundToLong
+import kotlin.math.sin
 import kotlin.random.Random
 
 internal const val WORKING_PHRASE_SHOW_AFTER_MS = 30_000L
@@ -228,12 +231,10 @@ internal fun WorkingClawIcon(
   modifier: Modifier = Modifier,
   parked: Boolean = false,
 ) {
-  val stance = remember(runKey, parked) { if (parked) WorkingClawStance.Default else pickWorkingClawStance(runKey) }
-  val density = LocalDensity.current
   val animationsEnabled = rememberSystemAnimationsEnabled() && !parked
-  val cycleMs = stance.cycleMs
+  val cycleMs = 1_600L
   var phase by remember(runKey) { mutableFloatStateOf(0f) }
-  LaunchedEffect(animationsEnabled, runKey, cycleMs) {
+  LaunchedEffect(animationsEnabled, runKey) {
     if (!animationsEnabled) {
       phase = 0f
       return@LaunchedEffect
@@ -247,54 +248,54 @@ internal fun WorkingClawIcon(
       }
     }
   }
-  val pose =
-    when {
-      parked -> WorkingClawPose(rotationZ = 8f, jawRotation = -4f)
-      animationsEnabled -> workingClawPose(stance, phase)
-      else -> WorkingClawPose()
-    }
-  val iconWidth = if (stance == WorkingClawStance.Shadowbox) 30.dp else 18.dp
-  Box(modifier = modifier.size(width = iconWidth, height = 20.dp), contentAlignment = Alignment.CenterStart) {
-    Canvas(
-      modifier =
-        Modifier
-          .size(18.dp)
-          .graphicsLayer {
-            rotationZ = pose.rotationZ
-            rotationY = pose.rotationY
-            translationX = with(density) { pose.translationXDp.dp.toPx() }
-            translationY = with(density) { pose.translationYDp.dp.toPx() }
-            scaleX = pose.scale * if (stance == WorkingClawStance.Southpaw) -1f else 1f
-            scaleY = pose.scale
-            cameraDistance = with(density) { 60.dp.toPx() }
-          },
-    ) {
-      val scale = size.minDimension / 24f
-      withTransform({ scale(scale, scale, pivot = Offset.Zero) }) {
-        drawPath(path = clawBodyPath, color = color)
-        withTransform({ rotate(pose.jawRotation, pivot = Offset(8.6f, 11f)) }) {
-          drawPath(path = clawJawPath, color = color)
+  Box(modifier = modifier.size(width = 18.dp, height = 20.dp), contentAlignment = Alignment.Center) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+      val unit = size.minDimension / 24f
+      withTransform({ scale(unit, unit, pivot = Offset.Zero) }) {
+        val sparkles =
+          listOf(
+            Triple(Offset(10f, 13f), 8.0f, 0f),
+            Triple(Offset(18.5f, 5.5f), 4.2f, 0.33f),
+            Triple(Offset(4.5f, 6.0f), 3.0f, 0.67f),
+          )
+        sparkles.forEachIndexed { index, (center, baseRadius, offset) ->
+          val wave =
+            if (animationsEnabled) {
+              ((sin(((phase + offset) % 1f) * 2.0 * PI) + 1.0) * 0.5).toFloat()
+            } else {
+              1f
+            }
+          val twinkleScale = if (animationsEnabled) 0.68f + 0.42f * wave else 1f
+          val twinkleAlpha = if (animationsEnabled) 0.35f + 0.65f * wave else 1f
+          val rotation = if (animationsEnabled && index == 0) (wave - 0.5f) * 12f else 0f
+          withTransform({
+            rotate(rotation, pivot = center)
+            scale(twinkleScale, twinkleScale, pivot = center)
+          }) {
+            drawPath(
+              path = workingSparklePath(center, baseRadius),
+              color = color,
+              alpha = twinkleAlpha,
+            )
+          }
         }
       }
     }
-    if (stance == WorkingClawStance.Shadowbox && animationsEnabled) {
-      Text(
-        text = nativeStringResource("✦"),
-        color = color,
-        fontSize = 11.sp,
-        lineHeight = 11.sp,
-        modifier =
-          Modifier
-            .offset(x = 19.dp, y = (-4).dp)
-            .graphicsLayer {
-              alpha = pose.powAlpha
-              scaleX = pose.powScale
-              scaleY = pose.powScale
-            },
-      )
-    }
   }
 }
+
+private fun workingSparklePath(
+  center: Offset,
+  radius: Float,
+): Path =
+  Path().apply {
+    moveTo(center.x, center.y - radius)
+    quadraticTo(center.x, center.y, center.x + radius, center.y)
+    quadraticTo(center.x, center.y, center.x, center.y + radius)
+    quadraticTo(center.x, center.y, center.x - radius, center.y)
+    quadraticTo(center.x, center.y, center.x, center.y - radius)
+    close()
+  }
 
 @Composable
 internal fun rememberWorkingElapsedMs(observedAtElapsedMs: Long): Long {
@@ -418,26 +419,4 @@ internal fun workingPhraseText(
 private const val WORKING_PHRASE_COUNT = 19
 
 @Composable
-private fun localizedWorkingPhrase(index: Int): String =
-  when (index) {
-    0 -> nativeStringResource("Shelling")
-    1 -> nativeStringResource("Scuttling")
-    2 -> nativeStringResource("Clawing")
-    3 -> nativeStringResource("Pinching")
-    4 -> nativeStringResource("Molting")
-    5 -> nativeStringResource("Bubbling")
-    6 -> nativeStringResource("Tiding")
-    7 -> nativeStringResource("Reefing")
-    8 -> nativeStringResource("Cracking")
-    9 -> nativeStringResource("Sifting")
-    10 -> nativeStringResource("Brining")
-    11 -> nativeStringResource("Nautiling")
-    12 -> nativeStringResource("Krilling")
-    13 -> nativeStringResource("Barnacling")
-    14 -> nativeStringResource("Lobstering")
-    15 -> nativeStringResource("Tidepooling")
-    16 -> nativeStringResource("Pearling")
-    17 -> nativeStringResource("Snapping")
-    18 -> nativeStringResource("Surfacing")
-    else -> error("working phrase index out of range: $index")
-  }
+private fun localizedWorkingPhrase(@Suppress("UNUSED_PARAMETER") index: Int): String = nativeString("Working")

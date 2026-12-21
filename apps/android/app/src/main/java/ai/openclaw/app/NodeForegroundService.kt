@@ -39,7 +39,7 @@ class NodeForegroundService : Service() {
     ensureChannel()
     val initial =
       buildNotification(
-        title = nativeString("OpenClaw Node"),
+        title = nativeString("LDproAI Node"),
         text = nativeString("Starting…"),
       )
     startForegroundWithTypes(notification = initial)
@@ -105,9 +105,9 @@ class NodeForegroundService : Service() {
       voiceCaptureMode = state.mode
       val title =
         when {
-          state.connection.isConnected && state.mode == VoiceCaptureMode.TalkMode -> nativeString("OpenClaw Node · Talk")
-          state.connection.isConnected -> nativeString("OpenClaw Node · Connected")
-          else -> nativeString("OpenClaw Node")
+          state.connection.isConnected && state.mode == VoiceCaptureMode.TalkMode -> nativeString("LDproAI Node · Talk")
+          state.connection.isConnected -> nativeString("LDproAI Node · Connected")
+          else -> nativeString("LDproAI Node")
         }
       val displayStatus = gatewayConnectionStatusForDisplay(state.connection.statusText)
       val text =
@@ -153,7 +153,7 @@ class NodeForegroundService : Service() {
         startForegroundWithTypes(
           notification =
             buildNotification(
-              title = nativeString("OpenClaw Node"),
+              title = nativeString("LDproAI Node"),
               text =
                 if (voiceCaptureMode == VoiceCaptureMode.TalkMode) {
                   nativeString("Talk mode active")
@@ -200,7 +200,7 @@ class NodeForegroundService : Service() {
         nativeString("Connection"),
         NotificationManager.IMPORTANCE_LOW,
       ).apply {
-        description = nativeString("OpenClaw node connection status")
+        description = nativeString("LDproAI node connection status")
         setShowBadge(false)
       }
     mgr.createNotificationChannel(channel)

@@ -1281,7 +1281,7 @@ internal fun ChatScreen(
           }
         },
         onPickFile = {
-          pickAttachment(filePickerOwnerCheckpoint) { pickMediaOrDocument.launch(SHARED_AUDIO_DOCUMENT_MIME_TYPES) }
+          pickAttachment(filePickerOwnerCheckpoint) { pickMediaOrDocument.launch(arrayOf("*/*")) }
         },
         onLocation = { location ->
           if (attachmentPicker.admit(opening)) {
@@ -2248,7 +2248,7 @@ internal val starterPrompts =
       mark = "1",
       title = nativeText("Catch me up"),
       subtitle = nativeText("Summarize recent threads and next steps."),
-      message = nativeText("Catch me up on my recent OpenClaw threads and suggest next steps."),
+      message = nativeText("Catch me up on my recent LDproAI threads and suggest next steps."),
     ),
     StarterPrompt(
       mark = "2",
@@ -2259,7 +2259,7 @@ internal val starterPrompts =
     StarterPrompt(
       mark = "3",
       title = nativeText("Use this phone"),
-      subtitle = nativeText("Ask OpenClaw to use Android capabilities."),
+      subtitle = nativeText("Ask LDproAI to use Android capabilities."),
       message = nativeText("What can you help me do from this phone right now?"),
     ),
   )
@@ -2301,11 +2301,11 @@ internal fun ChatBubble(
     when {
       isUser -> peerSenderLabel ?: nativeString("You")
       normalizedRole == "system" -> nativeString("System")
-      else -> nativeString("OpenClaw")
+      else -> nativeString("LDproAI")
     }
   val caption =
     when {
-      live -> nativeString("OpenClaw · Live")
+      live -> nativeString("LDproAI · Live")
       normalizedRole == "system" -> nativeString("System")
       peerSenderLabel != null -> peerSenderLabel
       else -> null
@@ -2708,7 +2708,7 @@ private fun ToolActivityDisclosure(
               } else if (hasBlocked) {
                 nativeString("Blocked")
               } else {
-                nativeString("OpenClaw is working")
+                nativeString("LDproAI is working")
               },
             style = ClawTheme.type.caption,
             color = if (hasError || hasBlocked) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
@@ -2806,7 +2806,7 @@ private fun ToolActivityItem(
   var expanded by rememberSaveable(parentStableKey, saveableKey) { mutableStateOf(false) }
   val resultPresentation = completedToolResultPresentation(tool)
   val isError = tool.hasFailedOutcome
-  val outcome = resultPresentation.outcome ?: if (live?.isComplete == false) nativeString("OpenClaw is working") else null
+  val outcome = resultPresentation.outcome ?: if (live?.isComplete == false) nativeString("LDproAI is working") else null
   val preview =
     tool.detail
       ?.lineSequence()

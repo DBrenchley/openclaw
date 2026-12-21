@@ -64,6 +64,7 @@ import ai.openclaw.app.ui.design.ClawTextBadge
 import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.OpenClawMascot
+import ai.openclaw.app.ui.design.ldproAiWordmark
 import ai.openclaw.app.ui.design.TalkWaveform
 import ai.openclaw.app.ui.design.TalkWaveformPhase
 import ai.openclaw.app.ui.design.agentAvatarSource
@@ -278,7 +279,7 @@ private fun CronJobsSettingsScreen(
   SettingsRefreshOnConnect(isConnected) { viewModel.refreshCronJobs() }
 
   SettingsDetailFrame(
-    subtitle = nativeString("Scheduled OpenClaw work from your gateway."),
+    subtitle = nativeString("Scheduled LDproAI work from your gateway."),
     route = SettingsRoute.CronJobs,
     onBack = onBack,
     trailingAction = {
@@ -627,9 +628,9 @@ private fun ProfileSettingsScreen(
   onBack: () -> Unit,
 ) {
   val displayName by viewModel.displayName.collectAsState()
-  var draft by remember(displayName) { mutableStateOf(displayName.ifBlank { "OpenClaw" }) }
+  var draft by remember(displayName) { mutableStateOf(displayName.ifBlank { "LDproAI" }) }
 
-  SettingsDetailFrame(subtitle = nativeString("How this phone appears to OpenClaw."), route = SettingsRoute.Profile, onBack = onBack) {
+  SettingsDetailFrame(subtitle = nativeString("How this phone appears to LDproAI."), route = SettingsRoute.Profile, onBack = onBack) {
     ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
       ClawTextField(value = draft, onValueChange = { draft = it }, placeholder = nativeString("Device name"))
       ClawPrimaryButton(text = nativeString("Save Profile"), onClick = { viewModel.setDisplayName(draft) }, enabled = draft.isNotBlank())
@@ -782,7 +783,7 @@ private fun VoiceSettingsScreen(
         onSelect = viewModel::setPreferredAudioInputDevice,
       )
       Text(text = nativeString("Audio Test"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-      Text(text = nativeString("Check that OpenClaw can speak clearly on this phone."), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
+      Text(text = nativeString("Check that LDproAI can speak clearly on this phone."), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
       SettingsWaveformPanel(active = speakerEnabled, onClick = ::playVoiceSetupTone)
       VoiceSetupActionRow(
         title = if (speakerEnabled) nativeString("Mute speaker") else nativeString("Enable speaker"),
@@ -1048,11 +1049,11 @@ private fun NotificationSettingsScreen(
     }
   }
 
-  SettingsDetailFrame(subtitle = nativeString("Choose what reaches OpenClaw."), route = SettingsRoute.Notifications, onBack = onBack) {
+  SettingsDetailFrame(subtitle = nativeString("Choose what reaches LDproAI."), route = SettingsRoute.Notifications, onBack = onBack) {
     SettingsTogglePanel(
       rows =
         listOf(
-          SettingsToggleRow(nativeString("Forward Notifications"), if (enabled) nativeString("OpenClaw can receive selected alerts.") else nativeString("Alerts stay on this phone."), Icons.Default.Notifications, enabled, ::setForwarding),
+          SettingsToggleRow(nativeString("Forward Notifications"), if (enabled) nativeString("LDproAI can receive selected alerts.") else nativeString("Alerts stay on this phone."), Icons.Default.Notifications, enabled, ::setForwarding),
           SettingsToggleRow(
             nativeString("Quiet Hours"),
             nativeString("\$quietStart to \$quietEnd", quietStart, quietEnd),
@@ -1410,7 +1411,7 @@ private fun PhoneCapabilitiesScreen(
           },
           SettingsToggleRow(
             nativeString("Installed Apps"),
-            if (installedAppsSharingEnabled) nativeString("OpenClaw can list launcher-visible apps.") else nativeString("App list stays on this phone."),
+            if (installedAppsSharingEnabled) nativeString("LDproAI can list launcher-visible apps.") else nativeString("App list stays on this phone."),
             Icons.Default.Storage,
             installedAppsSharingEnabled,
             ::setInstalledAppsSharing,
@@ -1431,7 +1432,7 @@ private fun PhoneCapabilitiesScreen(
       )
       if (backgroundLocationAvailable) {
         Text(
-          text = nativeString("Always allows requested location checks while OpenClaw is in the background; Android shows this in the persistent node notification."),
+          text = nativeString("Always allows requested location checks while LDproAI is in the background; Android shows this in the persistent node notification."),
           style = ClawTheme.type.caption,
           color = ClawTheme.colors.textMuted,
         )
@@ -1476,7 +1477,7 @@ private fun PhoneCapabilitiesScreen(
       text = {
         Text(
           nativeString(
-            "OpenClaw only checks location when your paired Gateway requests it. On the next Android screen, choose \$backgroundPermissionLabel to allow checks while the app is in the background.",
+            "LDproAI only checks location when your paired Gateway requests it. On the next Android screen, choose \$backgroundPermissionLabel to allow checks while the app is in the background.",
             backgroundPermissionLabel,
           ),
         )
@@ -1499,10 +1500,10 @@ private fun InstalledAppsDisclosureDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
         Text(
-          nativeString("OpenClaw collects and sends the names, package IDs, and status of apps visible on this phone when your paired OpenClaw Gateway asks for them. This lets your assistant answer questions and take actions using installed apps."),
+          nativeString("LDproAI collects and sends the names, package IDs, and status of apps visible on this phone when your paired LDproAI Gateway asks for them. This lets your assistant answer questions and take actions using installed apps."),
         )
         Text(
-          nativeString("Your phone sends this information to your Gateway, not to a server run by OpenClaw. Your Gateway may include it in requests to the AI provider you chose."),
+          nativeString("Your phone sends this information to your Gateway, not to a server run by LDproAI. Your Gateway may include it in requests to the AI provider you chose."),
         )
       }
     },
@@ -1699,7 +1700,7 @@ private fun GatewaySettingsScreen(
   }
 
   SettingsDetailFrame(
-    subtitle = nativeString("Connection between this phone and OpenClaw."),
+    subtitle = nativeString("Connection between this phone and LDproAI."),
     route = SettingsRoute.Gateway,
     onBack = onBack,
     trailingAction = {
@@ -2269,7 +2270,7 @@ private fun AboutSettingsScreen(
   val currentGatewayVersion = updateAvailable?.currentVersion?.takeIf { it.isNotBlank() } ?: gatewayVersion
   val appLocale = LocalConfiguration.current.locales[0]
 
-  SettingsDetailFrame(subtitle = nativeString("OpenClaw for Android."), route = SettingsRoute.About, onBack = onBack) {
+  SettingsDetailFrame(subtitle = nativeString("LDproAI for Android."), route = SettingsRoute.About, onBack = onBack) {
     AboutHeroPanel()
     AboutBuildIdentityPanel(
       versionName = BuildConfig.VERSION_NAME,
@@ -2318,9 +2319,9 @@ private fun AboutHeroPanel() {
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs),
     ) {
-      OpenClawMascot(contentDescription = nativeString("OpenClaw logo"), modifier = Modifier.size(96.dp))
+      OpenClawMascot(contentDescription = nativeString("LDproAI logo"), modifier = Modifier.size(96.dp))
       Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(text = nativeString("OpenClaw"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
+        Text(text = ldproAiWordmark(tealColor = ClawTheme.colors.accent, proColor = ClawTheme.colors.text), style = ClawTheme.type.section)
         Text(text = nativeString("Personal AI on your devices"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
       }
     }
@@ -2468,7 +2469,7 @@ private fun AboutStatusRow(
 
 private fun aboutUpdateText(latestVersion: String?): String =
   if (latestVersion == null) {
-    nativeString("OpenClaw turns this phone into a clean mobile command surface for threads, voice, providers, and Gateway.")
+    nativeString("LDproAI turns this phone into a clean mobile command surface for threads, voice, providers, and Gateway.")
   } else {
     nativeString("A Gateway update is available. Run the update from the Web UI or CLI when you are ready.")
   }
@@ -2877,7 +2878,7 @@ private fun Modifier.copySettingsMetric(
 ): Modifier =
   if (row.copyable) {
     clickable(onClickLabel = nativeString("Copy \${row.title}", row.title)) {
-      context.copyTextWithConfirmation("OpenClaw ${row.title}", row.value, nativeString("\$title copied", row.title))
+      context.copyTextWithConfirmation("LDproAI ${row.title}", row.value, nativeString("\$title copied", row.title))
     }
   } else {
     this

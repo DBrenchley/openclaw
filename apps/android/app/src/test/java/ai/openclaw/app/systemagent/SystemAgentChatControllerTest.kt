@@ -205,7 +205,7 @@ class SystemAgentChatControllerTest {
           .isEmpty(),
       )
       assertEquals(
-        "The Gateway connection changed. Restart OpenClaw to reconnect.",
+        "The Gateway connection changed. Restart LDproAI to reconnect.",
         harness.controller.state.value.errorText,
       )
     }
@@ -291,7 +291,7 @@ class SystemAgentChatControllerTest {
       advanceUntilIdle()
 
       assertEquals(
-        "The Gateway connection changed. Restart OpenClaw to reconnect.",
+        "The Gateway connection changed. Restart LDproAI to reconnect.",
         harness.controller.state.value.errorText,
       )
       assertFalse(
@@ -477,7 +477,7 @@ class SystemAgentChatControllerTest {
       "question": {
         "id": "connection",
         "header": "Connection",
-        "question": "How should OpenClaw connect?",
+        "question": "How should LDproAI connect?",
         "options": [
           {
             "label": "Use Tailscale",

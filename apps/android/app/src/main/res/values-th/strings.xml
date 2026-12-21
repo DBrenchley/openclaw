@@ -1,5 +1,5 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">OpenClaw Node</string>
+    <string name="app_name">LDproAI</string>
     <string name="trust_this_gateway">เชื่อถือเกตเวย์นี้หรือไม่?</string>
     <string name="trust_and_continue">เชื่อถือและดำเนินการต่อ</string>
     <string name="cancel">ยกเลิก</string>
@@ -16,8 +16,8 @@
     <string name="about_build_date_accessibility">วันที่สร้าง %1$s</string>
     <string name="about_build_copy_commit">คัดลอกแฮชแบบเต็มของคอมมิต Git</string>
     <string name="about_build_copy_timestamp">คัดลอกการประทับเวลาแบบเต็มของบิลด์</string>
-    <string name="about_build_commit_clipboard_label">คอมมิต Git ของ OpenClaw</string>
-    <string name="about_build_timestamp_clipboard_label">การประทับเวลาของบิลด์ OpenClaw</string>
+    <string name="about_build_commit_clipboard_label">คอมมิต Git ของ LDproAI</string>
+    <string name="about_build_timestamp_clipboard_label">การประทับเวลาของบิลด์ LDproAI</string>
     <string name="about_build_commit_copied">คัดลอกคอมมิต Git แล้ว</string>
     <string name="about_build_timestamp_copied">คัดลอกการประทับเวลาของบิลด์แล้ว</string>
 </resources>

@@ -2,6 +2,7 @@ package ai.openclaw.app
 
 import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatAgentSessionSelectionOwner
+import ai.openclaw.app.chat.selectMostRecentChatSessionKey
 import ai.openclaw.app.chat.ChatCacheScope
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
@@ -818,6 +819,7 @@ class NodeRuntime internal constructor(
 
   // Guarded by gatewayLifecycleIntentLock; cleared by the next Gateway intent or backgrounding.
   private var foregroundDiscoveryReconnectId: String? = null
+  private val restoreMostRecentChatOnReconnect = java.util.concurrent.atomic.AtomicBoolean(false)
 
   // Retain one pending request while reconciliation awaits cleanup; equal desired values can
   // still require new work after a synchronous retirement or lifecycle invalidation.
@@ -1449,13 +1451,15 @@ class NodeRuntime internal constructor(
           operatorReady = true,
           browserFocusAvailable = hello.capabilities?.contains("control-ui-browser-focus") == true,
         )
-        if (selectedChatAgentId != null) {
+        val activeAgentId = selectedChatAgentId
+        if (activeAgentId != null) {
           completeOperatorConnection()
           synchronized(gatewayDataScopeLock) {
-            val mainSessionKey = prepareMainSessionKey(selectedChatAgentId)
+            val mainSessionKey = prepareMainSessionKey(activeAgentId)
             // Create/adopt before history refresh; this keeps the first connected read on the
             // device-owned session without changing the shipped key or its existing transcript.
             chat.onGatewayConnected(mainSessionBinding(mainSessionKey))
+            maybeRestoreMostRecentChatOnReconnect(activeAgentId)
           }
         } else {
           // Hello describes Gateway routing, not the agents this operator may use.
@@ -2036,6 +2040,8 @@ class NodeRuntime internal constructor(
       }
     }.also {
       it.applyMainSessionKey(_mainSessionKey.value)
+      it.nodeTokenProvider = ::activeGatewayToken
+      it.gatewayHostProvider = { _remoteAddress.value }
     }
 
   private val messageSpeechControllerLazy =
@@ -2651,6 +2657,7 @@ class NodeRuntime internal constructor(
       )
     }
   }
+  internal fun activeGatewayToken(): String? = operatorSession.currentEndpointStableId()?.let { prefs.loadGatewayCredentials(it).token?.trim()?.takeIf(String::isNotEmpty) }
   fun refreshUsage() = launchGatewayRefresh { refreshUsageFromGateway() }
 
   fun refreshSkills() = launchGatewayRefresh { refreshSkillsFromGateway() }
@@ -2903,7 +2910,7 @@ class NodeRuntime internal constructor(
 
   private fun applyScreenshotFixture() {
     check(BuildConfig.DEBUG) { "Android screenshot fixtures require a debug build" }
-    _serverName.value = "OpenClaw Gateway"
+    _serverName.value = "LDproAI Gateway"
     _remoteAddress.value = "Mac Studio on local network"
     _gatewayVersion.value = BuildConfig.VERSION_NAME
     replaceGatewayMethods(
@@ -3144,6 +3151,7 @@ class NodeRuntime internal constructor(
       voiceLifecycleEpoch.incrementAndGet()
     }
     if (value) {
+      if (visibilityChanged) restoreMostRecentChatOnReconnect.set(true)
       preferredGatewayReconnectSuppressed = false
       secondaryGatewayConnectionsEnabled = true
       NodeForegroundService.resume(appContext, startNow = true)
@@ -5363,6 +5371,38 @@ class NodeRuntime internal constructor(
     chat.switchSession(sessionKey, ownerAgentId)
   }
 
+  private fun maybeRestoreMostRecentChatOnReconnect(agentId: String) {
+    if (!restoreMostRecentChatOnReconnect.compareAndSet(true, false)) return
+    val normalizedAgentId = agentId.trim()
+    if (normalizedAgentId.isEmpty()) return
+    val selectionSequence: Long
+    val selectionOwner: ChatAgentSessionSelectionOwner
+    val currentMainSessionKey: String
+    synchronized(gatewayDataScopeLock) {
+      selectionSequence = chatSelectionSeq.get()
+      selectionOwner = chatAgentSessionSelectionOwner(normalizedAgentId)
+      currentMainSessionKey = mainSessionKey.value
+    }
+    scope.launch {
+      val candidates = chat.fetchSessionSelectionCandidates(normalizedAgentId) ?: return@launch
+      synchronized(gatewayDataScopeLock) {
+        if (
+          !operatorConnected ||
+          chatSelectionSeq.get() != selectionSequence ||
+          selectedChatAgentId != normalizedAgentId ||
+          chatAgentSessionSelectionOwner(normalizedAgentId) != selectionOwner ||
+          mainSessionKey.value != currentMainSessionKey
+        ) {
+          return@launch
+        }
+        val target = selectMostRecentChatSessionKey(candidates, normalizedAgentId, currentMainSessionKey)
+        if (target != chat.sessionKey.value) {
+          chat.switchSession(target, normalizedAgentId, rememberSelection = true)
+        }
+      }
+    }
+  }
+
   fun selectChatAgent(agentId: String) {
     val normalizedAgentId = agentId.trim()
     if (normalizedAgentId.isEmpty()) return
@@ -6706,6 +6746,7 @@ class NodeRuntime internal constructor(
           completeOperatorConnection()
           // A retry must adopt and recover Chat even when its canonical key did not change.
           chat.onGatewayConnected(mainSessionBinding(key))
+          maybeRestoreMostRecentChatOnReconnect(targetAgentId)
         }
       }
     } catch (err: CancellationException) {

@@ -72,8 +72,8 @@ class ClawColorsTest {
   fun nullAccentPreservesHardcodedDarkAndLightPalettes() {
     val expectedAccents =
       mapOf(
-        true to Triple(Color(0xFFFF5C5C), Color(0x1AFF5C5C), Color(0xFFD13C3C)),
-        false to Triple(Color(0xFFC23434), Color(0x1AC23434), Color(0xFFA32C2C)),
+        true to Triple(Color(0xFF00B8D4), Color(0x1A00B8D4), Color(0xFF007A8F)),
+        false to Triple(Color(0xFF007A8F), Color(0x1A007A8F), Color(0xFF005F70)),
       )
 
     for ((dark, expected) in expectedAccents) {

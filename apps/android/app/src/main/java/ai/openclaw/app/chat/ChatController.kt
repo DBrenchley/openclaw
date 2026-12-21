@@ -40,6 +40,8 @@ import ai.openclaw.app.parseGatewayModelCatalog
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
+import ai.openclaw.app.ui.chat.TokenUsageSnapshot
+import ai.openclaw.app.ui.chat.recordTokenUsageToSql
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -126,6 +128,25 @@ internal fun selectChatAgentSessionKey(
         entry.isMain != true &&
         entry.key != mainSessionKey &&
         entry.key != "main"
+    }.maxWithOrNull(
+      compareBy<ChatSessionEntry> { entry ->
+        entry.lastActivityAt ?: entry.updatedAtMs ?: Long.MIN_VALUE
+      }.thenBy { entry -> entry.key },
+    )?.key
+    ?: mainSessionKey
+}
+
+internal fun selectMostRecentChatSessionKey(
+  candidates: List<ChatSessionEntry>,
+  agentId: String,
+  mainSessionKey: String,
+): String {
+  val normalizedAgentId = agentId.trim()
+  return candidates
+    .asSequence()
+    .filter { entry ->
+      val owner = resolveAgentIdFromMainSessionKey(entry.key) ?: entry.ownerAgentId
+      entry.archived != true && (owner == null || owner == normalizedAgentId)
     }.maxWithOrNull(
       compareBy<ChatSessionEntry> { entry ->
         entry.lastActivityAt ?: entry.updatedAtMs ?: Long.MIN_VALUE
@@ -575,6 +596,11 @@ class ChatController internal constructor(
   private val _modelCatalog = MutableStateFlow<List<GatewayModelSummary>>(emptyList())
   val modelCatalog: StateFlow<List<GatewayModelSummary>> = _modelCatalog.asStateFlow()
 
+  internal var nodeTokenProvider: () -> String? = { null }
+  internal var gatewayHostProvider: () -> String? = { null }
+  private val latestRunTokenUsage = ConcurrentHashMap<String, Triple<Long, Long, Long>>()
+  private val _tokenUsageSnapshot = MutableStateFlow<TokenUsageSnapshot?>(null)
+  internal val tokenUsageSnapshot: StateFlow<TokenUsageSnapshot?> = _tokenUsageSnapshot.asStateFlow()
   private val _pendingRunCount = MutableStateFlow(0)
   val pendingRunCount: StateFlow<Int> = _pendingRunCount.asStateFlow()
 
@@ -6536,7 +6562,7 @@ class ChatController internal constructor(
             if (ack.isTerminalSuccess) {
               refreshCurrentHistoryBestEffort(runIdsToReconcile = setOf(actualRunId))
             } else {
-              updateLocalizedErrorText(nativeText("OpenClaw request failed."))
+              updateLocalizedErrorText(nativeText("LDproAI request failed."))
             }
           }
         }
@@ -7085,7 +7111,10 @@ class ChatController internal constructor(
     if (stream == "usage") {
       val usageRunId = runId?.takeIf(::ownsLiveRunTelemetry) ?: return
       val sequence = payload["seq"].asPositiveJsonLongOrNull() ?: return
-      val outputTokens = data?.get("outputTokens").asPositiveJsonLongOrNull() ?: return
+      val outputTokens = data?.get("outputTokens").asPositiveJsonLongOrNull() ?: data?.get("output").asPositiveJsonLongOrNull() ?: data?.get("output_tokens").asPositiveJsonLongOrNull() ?: return
+      val inputTokens = data?.get("inputTokens").asPositiveJsonLongOrNull() ?: 0L
+      val cachedTokens = data?.get("cachedTokens").asPositiveJsonLongOrNull() ?: data?.get("cacheReadTokens").asPositiveJsonLongOrNull() ?: data?.get("cacheRead").asPositiveJsonLongOrNull() ?: data?.get("cache_read_input_tokens").asPositiveJsonLongOrNull() ?: 0L
+      latestRunTokenUsage.compute(usageRunId) { _, prev -> Triple(maxOf(inputTokens, prev?.first ?: 0L), maxOf(outputTokens, prev?.second ?: 0L), maxOf(cachedTokens, prev?.third ?: 0L)) }
       if (recordLiveRunUsage(usageRunId, sequence, outputTokens)) publishRunPresentation()
       return
     }
@@ -7111,6 +7140,7 @@ class ChatController internal constructor(
               applyLiveRunLifecycle(lifecycleRunId, sequence, terminal = true)
             }
           if (!accepted) return
+          latestRunTokenUsage.remove(lifecycleRunId)?.let { (inTok, outTok, cacheTok) -> if (inTok > 0L || outTok > 0L || cacheTok > 0L) { val sessId = "${_sessionKey.value}:$lifecycleRunId"; val mod = currentSelectedSession()?.model ?: "unknown"; scope.launch { recordTokenUsageToSql(sessionId = sessId, model = mod, tokensIn = inTok, tokensOut = outTok, tokensCached = cacheTok, nodeToken = nodeTokenProvider(), gatewayHost = gatewayHostProvider())?.let { _tokenUsageSnapshot.value = it } } } }
           if (isLocallyOwnedRun(lifecycleRunId)) {
             clearPendingRun(lifecycleRunId)
           } else {
@@ -7283,6 +7313,7 @@ class ChatController internal constructor(
     val normalizedRunId = runId?.trim()?.takeIf(String::isNotEmpty) ?: return
     val verifiedOwner = owner?.takeIf { it.routingVerified } ?: return
     val text = parseAssistantDeltaText(payload)?.trim()?.takeIf(String::isNotEmpty) ?: return
+    payload["message"].asObjectOrNull()?.let(::parseChatMessageUsage)?.let { u -> val i = u.input ?: 0L; val o = u.output ?: 0L; val c = u.cacheRead ?: 0L; if (i > 0L || o > 0L || c > 0L) latestRunTokenUsage.compute(normalizedRunId) { _, prev -> Triple(maxOf(i, prev?.first ?: 0L), maxOf(o, prev?.second ?: 0L), maxOf(c, prev?.third ?: 0L)) } }
     runCatching { onAssistantReplyFinalized(verifiedOwner, normalizedRunId, text) }
   }
 

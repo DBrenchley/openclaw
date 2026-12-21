@@ -2,6 +2,7 @@ package ai.openclaw.app
 
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.OpenClawTheme
+import ai.openclaw.app.ui.design.ldproAiWordmark
 import ai.openclaw.app.ui.RootScreen
 import android.content.Intent
 import android.os.Bundle
@@ -10,7 +11,9 @@ import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -26,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -354,18 +358,29 @@ internal class MainActivityRuntimeUiStarter {
 private fun StartupSurface() {
   Surface(
     modifier = Modifier.fillMaxSize(),
-    color = Color.Black,
-    contentColor = Color.White,
+    color = Color(0xFF0A0C0E),
+    contentColor = Color(0xFFE8F0F4),
   ) {
     Box(
       modifier = Modifier.fillMaxSize(),
       contentAlignment = Alignment.Center,
     ) {
-      Text(
-        text = "OPENCLAW",
-        fontSize = 22.sp,
-        fontWeight = FontWeight.Medium,
-      )
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(
+          text = ldproAiWordmark(tealColor = Color(0xFF00B8D4), proColor = Color.White),
+          fontSize = 24.sp,
+          fontWeight = FontWeight.Bold,
+        )
+        Text(
+          text = "empowered by OpenClaw",
+          fontSize = 12.sp,
+          fontWeight = FontWeight.Normal,
+          color = Color(0xFF00B8D4),
+        )
+      }
     }
   }
 }

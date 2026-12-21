@@ -1,5 +1,6 @@
 package ai.openclaw.app.node
 
+import ai.openclaw.app.gateway.InvokeResult
 import ai.openclaw.app.gateway.GatewaySession
 import android.content.Context
 import android.util.Log
@@ -57,7 +58,7 @@ class EosShowfileHandler(
     val sha256: String?,
   )
 
-  suspend fun handleListShows(paramsJson: String?): GatewaySession.InvokeResult {
+  suspend fun handleListShows(paramsJson: String?): InvokeResult {
     return try {
       val params = parseJsonParamsObject(paramsJson)
         ?: return nodeInvokeError("INVALID_REQUEST", "eos.listShows requires a JSON object")
@@ -101,14 +102,14 @@ class EosShowfileHandler(
         )
       }
 
-      GatewaySession.InvokeResult.ok(result.toString())
+      InvokeResult.ok(result.toString())
     } catch (e: Exception) {
       Log.e(TAG, "eos.listShows failed", e)
       nodeInvokeError("EOS_LIST_SHOWS_FAILED", e.message ?: "eos.listShows failed")
     }
   }
 
-  suspend fun handlePullShow(paramsJson: String?): GatewaySession.InvokeResult {
+  suspend fun handlePullShow(paramsJson: String?): InvokeResult {
     return try {
       val params = parseJsonParamsObject(paramsJson)
         ?: return nodeInvokeError("INVALID_REQUEST", "eos.pullShow requires a JSON object")
@@ -219,13 +220,13 @@ class EosShowfileHandler(
         }
       }
 
-      GatewaySession.InvokeResult.ok(result.toString())
+      InvokeResult.ok(result.toString())
     } catch (e: Exception) {
       Log.e(TAG, "eos.pullShow failed", e)
       nodeInvokeError("EOS_PULL_SHOW_FAILED", e.message ?: "eos.pullShow failed")
     }
   }
-  suspend fun handlePushShow(paramsJson: String?): GatewaySession.InvokeResult {
+  suspend fun handlePushShow(paramsJson: String?): InvokeResult {
     return try {
       val params = parseJsonParamsObject(paramsJson)
         ?: return nodeInvokeError("INVALID_REQUEST", "eos.pushShow requires a JSON object")
@@ -313,7 +314,7 @@ class EosShowfileHandler(
         put("sha256", sha256)
       }
 
-      GatewaySession.InvokeResult.ok(result.toString())
+      InvokeResult.ok(result.toString())
     } catch (e: Exception) {
       Log.e(TAG, "eos.pushShow failed", e)
       nodeInvokeError("EOS_PUSH_SHOW_FAILED", e.message ?: "eos.pushShow failed")
